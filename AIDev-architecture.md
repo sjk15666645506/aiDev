@@ -36,8 +36,6 @@
 | ㉓ | **ReAct** | Reasoning + Acting 循环。LLM 交替进行推理决策和工具调用，每一步基于上一步结果继续 |
 | ㉔ | **Tool Calling** | LLM 调用预定义 API 的机制。DeepSeek 原生支持 function calling，返回 tool_calls |
 | ㉕ | **Confirmation** | 确认机制。操作计划确认 + 写操作二次确认，HITL（Human-in-the-Loop）保障安全 |
-| ㉖ | **Sina Finance API** | 新浪财经行情接口。批量查询 A 股 800 只/次，无限制，数据源稳定 |
-| ㉗ | **East Money API** | 东方财富行情/基本面接口。F10 公司概况接口（并发 50 线程），用于批量获取行业映射 |
 
 ---
 
@@ -308,7 +306,7 @@ LangChain4jLlmService
 - 流式接口 `/api/chat/knowledge/stream` 具备改写与精排，不做忠实度校验
 - Java 摄入分块：按空行分段，单段落超 1500 字符硬切（步长 1200，overlap 300），写入前按 `file_path` 删除旧分片
 
-### 3.5 ~ 3.12 （Agent 引擎、金融数据等其余组件详见原文档）
+### 3.5 ~ 3.12 （Agent 引擎等其余组件详见原文档）
 
 ---
 
@@ -424,7 +422,6 @@ store:
 | **Agent㉒ 模式** | **ReAct㉓ 循环 + HITL㉕ 双重确认** | **自动规划 + 人工兜底** |
 | **路由架构** | **三层路由：DomainRouter → ToolRetriever → CapabilityGuard** | **逐层过滤工具空间** |
 | **LLM 调用框架** | **LangChain4j 1.17.x OpenAiChatModel** | **原生 tool calling、streaming** |
-| 数据采集 | Python 脚本（ProcessBuilder 调用） | Java 编排流程、Python 执行 |
 
 ---
 

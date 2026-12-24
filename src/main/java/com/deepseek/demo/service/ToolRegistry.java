@@ -7,8 +7,13 @@ import com.deepseek.demo.annotation.ToolParam;
 import com.deepseek.demo.util.StringUtils;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.langchain4j.agent.tool.ToolParameters;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.model.chat.request.json.JsonBooleanSchema;
+import dev.langchain4j.model.chat.request.json.JsonIntegerSchema;
+import dev.langchain4j.model.chat.request.json.JsonNumberSchema;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.chat.request.json.JsonSchemaElement;
+import dev.langchain4j.model.chat.request.json.JsonStringSchema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,7 +25,7 @@ import org.springframework.stereotype.Component;
 
 import java.lang.reflect.Method;
 import java.util.*;
-import javax.annotation.PreDestroy;
+import jakarta.annotation.PreDestroy;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
@@ -229,48 +234,57 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
      * 将单个工具元数据转换为 LangChain4j {@link ToolSpecification}。
      */
     private ToolSpecification toToolSpecification(ToolMeta meta) {
-        ToolSpecification.Builder builder = ToolSpecification.builder()
-                .name(meta.getName())
-                .description(meta.getDescription());
-
-        ToolParameters.Builder tpBuilder = ToolParameters.builder()
-                .type("object");
-
-        Map<String, Map<String, Object>> propsMap = new LinkedHashMap<>();
+        Map<String, JsonSchemaElement> propsMap = new LinkedHashMap<>();
         for (Map<String, Object> param : meta.getParameters()) {
             String paramName = (String) param.get("name");
-            Map<String, Object> prop = new LinkedHashMap<>();
-            prop.put("type", param.get("type"));
-            prop.put("description", param.get("description"));
-            propsMap.put(paramName, prop);
+            propsMap.put(paramName, toJsonSchemaElement(
+                    (String) param.get("type"), (String) param.get("description")));
         }
-        tpBuilder.properties(propsMap);
 
+        JsonObjectSchema.Builder schemaBuilder = JsonObjectSchema.builder()
+                .addProperties(propsMap);
         if (!meta.getRequiredParams().isEmpty()) {
-            tpBuilder.required(new ArrayList<>(meta.getRequiredParams()));
+            schemaBuilder.required(new ArrayList<>(meta.getRequiredParams()));
         }
 
-        builder.parameters(tpBuilder.build());
-        return builder.build();
+        return ToolSpecification.builder()
+                .name(meta.getName())
+                .description(meta.getDescription())
+                .parameters(schemaBuilder.build())
+                .build();
+    }
+
+    private static JsonSchemaElement toJsonSchemaElement(String type, String description) {
+        String schemaType = type != null ? type : "string";
+        return switch (schemaType) {
+            case "integer" -> JsonIntegerSchema.builder().description(description).build();
+            case "number" -> JsonNumberSchema.builder().description(description).build();
+            case "boolean" -> JsonBooleanSchema.builder().description(description).build();
+            default -> JsonStringSchema.builder().description(description).build();
+        };
     }
 
     /**
-     * 为单个工具构建 JSON Schema（委托给 LangChain4j ToolSpecification）。
+     * 为单个工具构建 JSON Schema（与 LangChain4j ToolSpecification 同步）。
      */
     private Map<String, Object> buildJsonSchema(ToolMeta meta) {
-        ToolSpecification spec = toToolSpecification(meta);
-        ToolParameters tp = spec.parameters();
-
         Map<String, Object> function = new LinkedHashMap<>();
-        function.put("name", spec.name());
-        function.put("description", spec.description());
+        function.put("name", meta.getName());
+        function.put("description", meta.getDescription());
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        for (Map<String, Object> param : meta.getParameters()) {
+            Map<String, Object> prop = new LinkedHashMap<>();
+            prop.put("type", param.get("type"));
+            prop.put("description", param.get("description"));
+            properties.put((String) param.get("name"), prop);
+        }
 
         Map<String, Object> parameters = new LinkedHashMap<>();
-        parameters.put("type", tp.type());
-        parameters.put("properties", tp.properties() != null
-                ? new LinkedHashMap<>(tp.properties()) : new LinkedHashMap<>());
-        if (tp.required() != null && !tp.required().isEmpty()) {
-            parameters.put("required", tp.required());
+        parameters.put("type", "object");
+        parameters.put("properties", properties);
+        if (!meta.getRequiredParams().isEmpty()) {
+            parameters.put("required", meta.getRequiredParams());
         }
         function.put("parameters", parameters);
 

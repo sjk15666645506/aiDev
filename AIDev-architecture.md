@@ -117,7 +117,7 @@
 
 ```
 AIDev/                                    # Java + Python 混合项目（macOS）
-├── pom.xml                                # Maven 配置 (Spring Boot 2.7.9, Java 11)
+├── pom.xml                                # Maven 配置 (Spring Boot 3.5.16, Java 21)
 ├── .gitignore                             # 忽略 .venv/ __pycache__/ .idea/ 等
 ├── AIDev-architecture.md                  # 本架构文档
 ├── README.md                              # 项目说明
@@ -188,7 +188,11 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   │   └── AgentResponseTest.java
 │   ├── service/
 │   │   ├── AgentServiceTest.java
-│   │   └── ToolRegistryTest.java
+│   │   ├── CapabilityGuardTest.java
+│   │   ├── DomainRouterTest.java
+│   │   ├── ToolRegistryTest.java
+│   │   ├── ToolRetrieverTest.java
+│   │   └── ToolVectorStoreTest.java
 │   └── store/
 │       ├── ConversationStoreTest.java
 │       └── ConfirmationStoreTest.java
@@ -227,7 +231,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | AgentController | Agent㉒ 对话 & 确认回调 HTTP 入口 | 8081 | Spring Boot |
 | GlobalExceptionHandler | 全局异常 → JSON（@RestControllerAdvice） | — | Spring Boot |
 | TraceFilter | 全链路 traceId 注入（MDC + X-Trace-Id 响应头） | — | OncePerRequestFilter |
-| LangChain4jLlmService | DeepSeek V4 Flash 调用（非流式 + 流式 + Tool Calling） | — | LangChain4j 0.33.x |
+| LangChain4jLlmService | DeepSeek V4 Flash 调用（非流式 + 流式 + Tool Calling） | — | LangChain4j 1.17.x |
 | GeneralRagService | RAG① 流程编排：检索 → 过滤 → 组装提示 → LLM② | — | — |
 | VectorService | 混合检索（RRF⑩ 合并）+ 上下文扩展 | 16333 | Qdrant + Meilisearch |
 | QdrantClient | Qdrant⑤ HTTP 通信 | 16333 | Qdrant REST API |
@@ -256,15 +260,15 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 
 ### 3.3 LangChain4jLlmService — LLM 调用（唯一 LLM 服务）
 
-基于 LangChain4j 0.33.x `OpenAiChatModel` 适配 DeepSeek API（OpenAI 兼容）。
+基于 LangChain4j 1.17.x `OpenAiChatModel` 适配 DeepSeek API（OpenAI 兼容）。
 
 ```
 LangChain4jLlmService
-├── chat(message)            → chatModel.generate(userMessage)
-├── chatWithSystem(prompt, msg)  → chatModel.generate(system + user)
-├── chat(messages)           → chatModel.generate(List<ChatMessage>)
-├── chatWithTools(messages, tools) → chatModel.generate(messages, tools)
-└── chatStream(msg, callback) → StreamingChatLanguageModel.generate()
+├── chat(message)            → chatModel.chat(userMessage)
+├── chatWithSystem(prompt, msg)  → chatModel.chat(system + user)
+├── chat(messages)           → chatModel.chat(List<ChatMessage>)
+├── chatWithTools(messages, tools) → RestTemplate 直调 /v1/chat/completions（保留 reasoning_content）
+└── chatStream(msg, callback) → OpenAiStreamingChatModel.chat()
 ```
 
 - 模型：`deepseek-v4-flash`
@@ -369,7 +373,7 @@ store:
 | 检索策略 | 向量④ + BM25⑨ 双路 + RRF⑩ 合并(k=60) | 语义+关键词互补 |
 | **Agent㉒ 模式** | **ReAct㉓ 循环 + HITL㉕ 双重确认** | **自动规划 + 人工兜底** |
 | **路由架构** | **三层路由：DomainRouter → ToolRetriever → CapabilityGuard** | **逐层过滤工具空间** |
-| **LLM 调用框架** | **LangChain4j 0.33.x OpenAiChatModel** | **原生 tool calling、streaming** |
+| **LLM 调用框架** | **LangChain4j 1.17.x OpenAiChatModel** | **原生 tool calling、streaming** |
 | 数据采集 | Python 脚本（ProcessBuilder 调用） | Java 编排流程、Python 执行 |
 
 ---

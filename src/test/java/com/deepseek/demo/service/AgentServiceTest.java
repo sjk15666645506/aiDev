@@ -11,14 +11,14 @@ import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.*;
@@ -30,13 +30,13 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class AgentServiceTest {
 
-    @MockBean
+    @MockitoBean
     private ILlmService deepSeekService;
 
-    @MockBean
+    @MockitoBean
     private ToolRegistry toolRegistry;
 
-    @MockBean
+    @MockitoBean
     private VectorService vectorService;
 
     @Autowired
@@ -77,7 +77,7 @@ class AgentServiceTest {
                 .thenReturn(new ArrayList<>());
 
         AiMessage aiMessage = AiMessage.from("你好！有什么可以帮助你的吗？");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -100,7 +100,7 @@ class AgentServiceTest {
                 .arguments("{\"assignee\":\"张三\"}")
                 .build();
         AiMessage aiMessage = AiMessage.from(toolCall);
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -196,7 +196,7 @@ class AgentServiceTest {
     @Test
     void confirm_ShouldAdjustPlan_WhenPlanRejectedWithFeedback() {
         AiMessage aiMessage = AiMessage.from("好的，已调整方案。");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -227,7 +227,7 @@ class AgentServiceTest {
     @Test
     void confirm_ShouldApprovePlan_WithoutFeedback() {
         AiMessage aiMessage = AiMessage.from("开始执行计划。");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -260,7 +260,7 @@ class AgentServiceTest {
     @Test
     void confirm_ShouldApprovePlan_WithFeedback() {
         AiMessage aiMessage = AiMessage.from("好的，已调整。");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -308,7 +308,7 @@ class AgentServiceTest {
     @Test
     void confirm_ShouldExecuteTool_WhenExecConfirmedWithoutFeedback() {
         AiMessage aiMessage = AiMessage.from("任务已创建。");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -337,7 +337,7 @@ class AgentServiceTest {
     @Test
     void confirm_ShouldAdjustExec_WhenExecConfirmedWithFeedback() {
         AiMessage aiMessage = AiMessage.from("已调整参数。");
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);
@@ -374,7 +374,7 @@ class AgentServiceTest {
         ToolExecutionRequest toolCall = ToolExecutionRequest.builder()
                 .id("call_1").name("query_task").arguments("{\"assignee\":\"张三\"}").build();
         AiMessage aiMessage = AiMessage.from(toolCall);
-        Response<AiMessage> response = Response.from(aiMessage);
+        ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenReturn(response);

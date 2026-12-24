@@ -28,7 +28,7 @@ public class MultiAgentTools {
      * 子 Agent 会自主调用该领域内的工具并返回执行结果。
      *
      * @param domain 目标领域，可选值: TASK_MANAGEMENT, CODE_REPOSITORY, CI_CD,
-     *               MONITORING, NOTIFICATION, DOCUMENT, SEARCH, USER_MANAGEMENT, FINANCE, SYSTEM
+     *               MONITORING, NOTIFICATION, DOCUMENT, SEARCH, USER_MANAGEMENT, SYSTEM
      * @param task   要委派给子 Agent 的详细任务描述，应包含所有必要的上下文信息
      * @return 子 Agent 执行结果
      */
@@ -37,7 +37,7 @@ public class MultiAgentTools {
             description = "将子任务委派给指定领域的专家 Agent 独立执行。当你遇到需要其他领域专业知识的复杂任务时使用。子 Agent 会自主调用工具并返回结果。",
             parameters = {
                     @ToolParam(name = "domain", type = "string",
-                            description = "目标领域，可选值: TASK_MANAGEMENT, CODE_REPOSITORY, CI_CD, MONITORING, NOTIFICATION, DOCUMENT, SEARCH, USER_MANAGEMENT, FINANCE, SYSTEM",
+                            description = "目标领域，可选值: TASK_MANAGEMENT, CODE_REPOSITORY, CI_CD, MONITORING, NOTIFICATION, DOCUMENT, SEARCH, USER_MANAGEMENT, SYSTEM",
                             required = true),
                     @ToolParam(name = "task", type = "string",
                             description = "要委派给子 Agent 的详细任务描述，包含上下文、目标和约束",

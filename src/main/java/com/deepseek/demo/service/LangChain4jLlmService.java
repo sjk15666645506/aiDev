@@ -2,18 +2,23 @@ package com.deepseek.demo.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
-import dev.langchain4j.agent.tool.ToolParameters;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.StreamingResponseHandler;
+import dev.langchain4j.model.chat.request.json.JsonBooleanSchema;
+import dev.langchain4j.model.chat.request.json.JsonIntegerSchema;
+import dev.langchain4j.model.chat.request.json.JsonNumberSchema;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.chat.request.json.JsonSchemaElement;
+import dev.langchain4j.model.chat.request.json.JsonStringSchema;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.output.FinishReason;
-import dev.langchain4j.model.output.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -83,9 +88,9 @@ public class LangChain4jLlmService implements ILlmService {
     @Override
     public String chat(String userMessage) {
         log.info("非流式请求: message={}", truncate(userMessage, 50));
-        Response<AiMessage> response = chatModel.generate(
+        ChatResponse response = chatModel.chat(
                 Collections.singletonList(UserMessage.from(userMessage)));
-        String reply = response.content().text();
+        String reply = response.aiMessage().text();
         log.info("非流式响应完成: replyLength={}", reply != null ? reply.length() : 0);
         return reply;
     }
@@ -94,18 +99,18 @@ public class LangChain4jLlmService implements ILlmService {
     public String chatWithSystem(String systemPrompt, String userMessage) {
         log.info("非流式请求(带系统提示): system={}, message={}",
                 truncate(systemPrompt, 30), truncate(userMessage, 50));
-        Response<AiMessage> response = chatModel.generate(
+        ChatResponse response = chatModel.chat(
                 List.of(SystemMessage.from(systemPrompt), UserMessage.from(userMessage)));
-        String reply = response.content().text();
+        String reply = response.aiMessage().text();
         log.info("非流式响应完成: replyLength={}", reply != null ? reply.length() : 0);
         return reply;
     }
 
     @Override
-    public Response<AiMessage> chat(List<ChatMessage> messages) {
+    public ChatResponse chat(List<ChatMessage> messages) {
         log.info("对话请求: messagesCount={}", messages.size());
         long start = System.currentTimeMillis();
-        Response<AiMessage> response = chatModel.generate(messages);
+        ChatResponse response = chatModel.chat(messages);
         long elapsed = System.currentTimeMillis() - start;
         log.info("对话响应: 耗时={}ms, finishReason={}",
                 elapsed, response.finishReason());
@@ -113,8 +118,8 @@ public class LangChain4jLlmService implements ILlmService {
     }
 
     @Override
-    public Response<AiMessage> chatWithTools(List<ChatMessage> messages,
-                                              List<ToolSpecification> tools) {
+    public ChatResponse chatWithTools(List<ChatMessage> messages,
+                                      List<ToolSpecification> tools) {
         String conversationId = LlmContext.getConversationId();
         log.info("调用 LLM(带 tools): toolsCount={}, messagesCount={}, conversationId={}",
                 tools != null ? tools.size() : 0, messages.size(), conversationId);
@@ -157,7 +162,10 @@ public class LangChain4jLlmService implements ILlmService {
             log.info("LLM 响应: 耗时={}ms, hasToolCalls={}, finishReason={}",
                     elapsed, hasToolCalls, finishReason);
 
-            return Response.from(aiMessage, null, parseFinishReason(finishReason));
+            return ChatResponse.builder()
+                    .aiMessage(aiMessage)
+                    .finishReason(parseFinishReason(finishReason))
+                    .build();
         } catch (Exception e) {
             log.error("LLM 调用失败: {}", e.getMessage());
             throw new RuntimeException("服务暂时不可用，请稍后再试", e);
@@ -259,11 +267,15 @@ public class LangChain4jLlmService implements ILlmService {
             if (spec.description() != null && !spec.description().isEmpty()) {
                 function.put("description", spec.description());
             }
-            ToolParameters params = spec.parameters();
+            JsonObjectSchema params = spec.parameters();
             if (params != null && params.properties() != null && !params.properties().isEmpty()) {
+                Map<String, Object> properties = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonSchemaElement> entry : params.properties().entrySet()) {
+                    properties.put(entry.getKey(), toOpenAiProperty(entry.getValue()));
+                }
                 Map<String, Object> parameters = new LinkedHashMap<>();
-                parameters.put("type", params.type() != null ? params.type() : "object");
-                parameters.put("properties", params.properties());
+                parameters.put("type", "object");
+                parameters.put("properties", properties);
                 parameters.put("required", params.required() != null
                         ? params.required() : Collections.emptyList());
                 function.put("parameters", parameters);
@@ -274,6 +286,27 @@ public class LangChain4jLlmService implements ILlmService {
             result.add(tool);
         }
         return result;
+    }
+
+    private static Map<String, Object> toOpenAiProperty(JsonSchemaElement element) {
+        Map<String, Object> prop = new LinkedHashMap<>();
+        if (element instanceof JsonIntegerSchema s) {
+            prop.put("type", "integer");
+            prop.put("description", s.description());
+        } else if (element instanceof JsonNumberSchema s) {
+            prop.put("type", "number");
+            prop.put("description", s.description());
+        } else if (element instanceof JsonBooleanSchema s) {
+            prop.put("type", "boolean");
+            prop.put("description", s.description());
+        } else if (element instanceof JsonStringSchema s) {
+            prop.put("type", "string");
+            prop.put("description", s.description());
+        } else {
+            prop.put("type", "string");
+            prop.put("description", element != null ? element.toString() : null);
+        }
+        return prop;
     }
 
     private static AiMessage parseResponseMessage(Map<String, Object> message) {
@@ -320,11 +353,11 @@ public class LangChain4jLlmService implements ILlmService {
         long start = System.currentTimeMillis();
 
         CompletableFuture<Void> future = new CompletableFuture<>();
-        streamingChatModel.generate(
+        streamingChatModel.chat(
                 Collections.singletonList(UserMessage.from(userMessage)),
-                new StreamingResponseHandler<AiMessage>() {
+                new StreamingChatResponseHandler() {
                     @Override
-                    public void onNext(String token) {
+                    public void onPartialResponse(String token) {
                         onContent.accept(token);
                     }
 
@@ -335,7 +368,7 @@ public class LangChain4jLlmService implements ILlmService {
                     }
 
                     @Override
-                    public void onComplete(Response<AiMessage> response) {
+                    public void onCompleteResponse(ChatResponse response) {
                         long elapsed = System.currentTimeMillis() - start;
                         log.info("流式请求完成: 耗时={}ms", elapsed);
                         future.complete(null);

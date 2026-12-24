@@ -6,8 +6,13 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.langchain4j.agent.tool.ToolParameters;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.model.chat.request.json.JsonBooleanSchema;
+import dev.langchain4j.model.chat.request.json.JsonIntegerSchema;
+import dev.langchain4j.model.chat.request.json.JsonNumberSchema;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.chat.request.json.JsonSchemaElement;
+import dev.langchain4j.model.chat.request.json.JsonStringSchema;
 import dev.langchain4j.data.message.ChatMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +22,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,12 +119,22 @@ public class ConversationStore implements IConversationStore {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("name", spec.name());
             map.put("description", spec.description());
-            ToolParameters params = spec.parameters();
+            JsonObjectSchema params = spec.parameters();
             if (params != null) {
                 Map<String, Object> paramsMap = new LinkedHashMap<>();
-                paramsMap.put("type", params.type());
-                paramsMap.put("properties", params.properties());
-                paramsMap.put("required", params.required());
+                paramsMap.put("type", "object");
+                Map<String, Object> props = new LinkedHashMap<>();
+                if (params.properties() != null) {
+                    for (Map.Entry<String, JsonSchemaElement> entry : params.properties().entrySet()) {
+                        Map<String, Object> prop = new LinkedHashMap<>();
+                        prop.put("type", schemaType(entry.getValue()));
+                        prop.put("description", schemaDescription(entry.getValue()));
+                        props.put(entry.getKey(), prop);
+                    }
+                }
+                paramsMap.put("properties", props);
+                paramsMap.put("required", params.required() != null
+                        ? params.required() : Collections.emptyList());
                 map.put("parameters", paramsMap);
             }
             return map;
@@ -131,19 +147,49 @@ public class ConversationStore implements IConversationStore {
                     .description((String) map.get("description"));
             Map<String, Object> paramsMap = (Map<String, Object>) map.get("parameters");
             if (paramsMap != null) {
-                ToolParameters.Builder tpBuilder = ToolParameters.builder()
-                        .type((String) paramsMap.getOrDefault("type", "object"));
                 Map<String, Map<String, Object>> props = (Map<String, Map<String, Object>>) paramsMap.get("properties");
-                if (props != null && !props.isEmpty()) {
-                    tpBuilder.properties(props);
+                Map<String, JsonSchemaElement> propsMap = new LinkedHashMap<>();
+                if (props != null) {
+                    for (Map.Entry<String, Map<String, Object>> entry : props.entrySet()) {
+                        Map<String, Object> prop = entry.getValue();
+                        propsMap.put(entry.getKey(), toJsonSchemaElement(
+                                (String) prop.get("type"), (String) prop.get("description")));
+                    }
                 }
+                JsonObjectSchema.Builder schemaBuilder = JsonObjectSchema.builder()
+                        .addProperties(propsMap);
                 List<String> required = (List<String>) paramsMap.get("required");
                 if (required != null && !required.isEmpty()) {
-                    tpBuilder.required(new ArrayList<>(required));
+                    schemaBuilder.required(new ArrayList<>(required));
                 }
-                builder.parameters(tpBuilder.build());
+                builder.parameters(schemaBuilder.build());
             }
             return builder.build();
+        }
+
+        private static String schemaType(JsonSchemaElement element) {
+            if (element instanceof JsonIntegerSchema) return "integer";
+            if (element instanceof JsonNumberSchema) return "number";
+            if (element instanceof JsonBooleanSchema) return "boolean";
+            return "string";
+        }
+
+        private static String schemaDescription(JsonSchemaElement element) {
+            if (element instanceof JsonIntegerSchema s) return s.description();
+            if (element instanceof JsonNumberSchema s) return s.description();
+            if (element instanceof JsonBooleanSchema s) return s.description();
+            if (element instanceof JsonStringSchema s) return s.description();
+            return null;
+        }
+
+        private static JsonSchemaElement toJsonSchemaElement(String type, String description) {
+            String schemaType = type != null ? type : "string";
+            return switch (schemaType) {
+                case "integer" -> JsonIntegerSchema.builder().description(description).build();
+                case "number" -> JsonNumberSchema.builder().description(description).build();
+                case "boolean" -> JsonBooleanSchema.builder().description(description).build();
+                default -> JsonStringSchema.builder().description(description).build();
+            };
         }
     }
 

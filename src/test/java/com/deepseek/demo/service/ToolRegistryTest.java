@@ -10,7 +10,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 
-import dev.langchain4j.agent.tool.ToolParameters;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import java.util.List;
 import java.util.Map;
@@ -136,8 +136,8 @@ class ToolRegistryTest {
     void toJsonSchema_ShouldReturnCorrectFormat() {
         List<Map<String, Object>> schemas = toolRegistry.toJsonSchema();
 
-        // 应该有 12 个工具 schema（2 个测试工具 + query_task + create_task + feishu_send_message + 6 个金融工具 + delegate_task）
-        assertEquals(12, schemas.size());
+        // 应该有 6 个工具 schema（2 个测试工具 + query_task + create_task + feishu_send_message + delegate_task）
+        assertEquals(6, schemas.size());
 
         for (Map<String, Object> schema : schemas) {
             // 最外层应有 type 和 function
@@ -231,13 +231,10 @@ class ToolRegistryTest {
         assertNotNull(greetSpec, "应包含 test_greet");
         assertEquals("向指定用户发送问候", greetSpec.description());
 
-        dev.langchain4j.agent.tool.ToolParameters params = greetSpec.parameters();
+        JsonObjectSchema params = greetSpec.parameters();
         assertNotNull(params);
-        assertEquals("object", params.type());
-
-        Map<String, Map<String, Object>> props = params.properties();
-        assertTrue(props.containsKey("name"));
-        assertTrue(props.containsKey("greeting"));
+        assertTrue(params.properties().containsKey("name"));
+        assertTrue(params.properties().containsKey("greeting"));
 
         List<String> required = params.required();
         assertEquals(1, required.size());

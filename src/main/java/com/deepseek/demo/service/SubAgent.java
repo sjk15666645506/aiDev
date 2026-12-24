@@ -9,7 +9,7 @@ import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -72,7 +72,7 @@ public class SubAgent {
             for (int i = 0; i < MAX_ITERATIONS; i++) {
                 log.debug("子 Agent 第 {} 轮调用 LLM", i + 1);
 
-                Response<AiMessage> response;
+                ChatResponse response;
                 try {
                     response = deepSeekService.chatWithTools(messages, toolSchemas);
                 } catch (Exception e) {
@@ -80,12 +80,12 @@ public class SubAgent {
                     return "子任务执行失败: " + e.getMessage();
                 }
 
-                if (response == null || response.content() == null) {
+                if (response == null || response.aiMessage() == null) {
                     log.warn("子 Agent LLM 返回空响应");
                     break;
                 }
 
-                AiMessage aiMessage = response.content();
+                AiMessage aiMessage = response.aiMessage();
                 List<ToolExecutionRequest> toolCalls = aiMessage.toolExecutionRequests();
                 messages.add(aiMessage);
 

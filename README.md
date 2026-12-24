@@ -7,7 +7,6 @@ AI 学习项目。Java 后端 REST API + Agent 引擎 + Vue 3 前端。
 - **💬 聊天** — 直接对话 DeepSeek V4 Flash
 - **📚 知识库 RAG** — 文档摄入 → 向量+全文检索 → LLM 问答
 - **🤖 Agent** — ReAct 循环 + Tool Calling + 双重确认
-- **🔍 股票搜索** — 输入代码或名称，模糊匹配 A 股 5400+ 只 + 常用美股
 
 ## 快速开始
 

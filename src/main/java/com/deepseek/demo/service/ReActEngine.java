@@ -14,7 +14,7 @@ import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -31,25 +31,6 @@ public class ReActEngine {
     private static final Logger log = LoggerFactory.getLogger(ReActEngine.class);
 
     private static final int MAX_ITERATIONS = 10;
-
-    private static final class KeywordRule {
-        final String domain;
-        final String[] keywords;
-        final String toolName;
-        KeywordRule(String domain, String[] keywords, String toolName) {
-            this.domain = domain;
-            this.keywords = keywords;
-            this.toolName = toolName;
-        }
-    }
-    private static final List<KeywordRule> TOOL_KEYWORD_RULES = List.of(
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "热门", "行情", "涨跌", "推荐", "好股票", "牛股"}, "query_hot_stocks"),
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "持仓", "持有", "市值", "我的股票", "账户"}, "query_portfolio"),
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "交易记录", "历史", "买卖记录"}, "query_trade_history"),
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "净值", "估值", "价格", "代码"}, "query_stock_nav"),
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "买入", "购买", "建仓"}, "buy_stock"),
-            new KeywordRule("FINANCE", new String[]{"FINANCE", "卖出", "清仓"}, "sell_stock")
-    );
 
     private final ILlmService deepSeekService;
     private final IToolRegistry toolRegistry;
@@ -98,7 +79,7 @@ public class ReActEngine {
         for (int i = 0; i < MAX_ITERATIONS; i++) {
             conversationStore.saveCheckpoint(conversationId, messages, i);
 
-            Response<AiMessage> response;
+            ChatResponse response;
             LlmContext.setConversationId(conversationId);
             try {
                 response = deepSeekService.chatWithTools(messages, toolSchemas);
@@ -109,51 +90,20 @@ public class ReActEngine {
                 LlmContext.clear();
             }
 
-            if (response == null || response.content() == null) {
+            if (response == null || response.aiMessage() == null) {
                 log.error("LLM API 返回空响应(第{}轮)", i);
                 return AgentResponse.error(AgentFallback.modelResponseInvalid());
             }
 
-            AiMessage aiMessage = response.content();
+            AiMessage aiMessage = response.aiMessage();
             List<ToolExecutionRequest> toolCalls = aiMessage.toolExecutionRequests();
             messages.add(aiMessage);
 
             if (toolCalls == null || toolCalls.isEmpty()) {
-                if (i == 0 && toolSchemas != null && !toolSchemas.isEmpty()) {
-                    ToolExecutionRequest matched = autoMatchTool(messages, toolSchemas);
-                    if (matched != null) {
-                        // 如果该工具刚执行过（结果已在消息中），跳过自动匹配
-                        boolean alreadyExecuted = messages.stream()
-                                .anyMatch(m -> m instanceof ToolExecutionResultMessage
-                                        && ((ToolExecutionResultMessage) m).toolName().equals(matched.name()));
-                        if (alreadyExecuted) {
-                            log.info("工具 {} 已执行过，跳过自动匹配", matched.name());
-                            conversationStore.clearCheckpoint(conversationId);
-                            String content = aiMessage.text();
-                            return AgentResponse.done(content != null ? content : "");
-                        }
-
-                        log.info("LLM 未调用工具，自动匹配执行: {}", matched.name());
-                        messages.remove(messages.size() - 1);
-                        if (!planConfirmed) {
-                            return createPlanConfirmation(conversationId, messages, List.of(matched));
-                        }
-                        List<ToolExecutionRequest> matchedCalls = List.of(matched);
-                        AiMessage assistantWithToolCalls = AiMessage.from(matchedCalls);
-                        messages.add(assistantWithToolCalls);
-                        toolCalls = matchedCalls;
-                    } else {
-                        conversationStore.clearCheckpoint(conversationId);
-                        String content = aiMessage.text();
-                        log.info("LLM 未调用工具且无自动匹配: {}", content != null ? StringUtils.truncate(content, 80) : "空");
-                        return AgentResponse.done(content != null ? content : "");
-                    }
-                } else {
-                    conversationStore.clearCheckpoint(conversationId);
-                    String content = aiMessage.text();
-                    log.info("LLM 未调用工具，直接返回文本: {}", content != null ? StringUtils.truncate(content, 80) : "空");
-                    return AgentResponse.done(content != null ? content : "");
-                }
+                conversationStore.clearCheckpoint(conversationId);
+                String content = aiMessage.text();
+                log.info("LLM 未调用工具，直接返回文本: {}", content != null ? StringUtils.truncate(content, 80) : "空");
+                return AgentResponse.done(content != null ? content : "");
             }
 
             if (!planConfirmed) {
@@ -232,46 +182,6 @@ public class ReActEngine {
         log.warn("ReAct 循环达到最大迭代次数: conversationId={}", conversationId);
         conversationStore.clearCheckpoint(conversationId);
         return AgentResponse.done(AgentFallback.maxIterationsReached());
-    }
-
-    // ═══════════════════════════════════════════
-    //  Tool Auto-Match
-    // ═══════════════════════════════════════════
-
-    private ToolExecutionRequest autoMatchTool(List<ChatMessage> messages, List<ToolSpecification> toolSchemas) {
-        String userMsg = null;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            ChatMessage msg = messages.get(i);
-            if (msg instanceof UserMessage) {
-                userMsg = ((UserMessage) msg).singleText();
-                if (userMsg != null && !userMsg.isBlank()) break;
-            }
-        }
-        if (userMsg == null || userMsg.isBlank()) return null;
-
-        for (KeywordRule rule : TOOL_KEYWORD_RULES) {
-            String toolName = rule.toolName;
-            boolean toolAvailable = toolSchemas.stream()
-                    .anyMatch(s -> toolName.equals(s.name()));
-            if (!toolAvailable) continue;
-
-            boolean anyMatch = false;
-            for (int k = 1; k < rule.keywords.length; k++) {
-                if (userMsg.contains(rule.keywords[k])) {
-                    anyMatch = true;
-                    break;
-                }
-            }
-            if (anyMatch) {
-                log.info("自动匹配工具: tool={}, userMsg={}", toolName, StringUtils.truncate(userMsg, 50));
-                return ToolExecutionRequest.builder()
-                        .id(UUID.randomUUID().toString())
-                        .name(toolName)
-                        .arguments("{}")
-                        .build();
-            }
-        }
-        return null;
     }
 
     // ═══════════════════════════════════════════

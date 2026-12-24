@@ -167,9 +167,10 @@ public class KnowledgeController {
         log.info("开始同步 Qdrant[{}] → Meilisearch[{}]", collection, meiliIndex);
 
         try {
+            RestTemplate restClient = new RestTemplate();
+            String meiliUrl = "http://localhost:7700/indexes/" + meiliIndex + "/documents";
             // 清空 Meilisearch 索引，避免残留已删除文档
-            String meiliClearUrl = "http://localhost:7700/indexes/" + meiliIndex + "/documents";
-            new RestTemplate().exchange(meiliClearUrl, HttpMethod.DELETE, null, JsonNode.class);
+            restClient.exchange(meiliUrl, HttpMethod.DELETE, null, JsonNode.class);
             log.info("已清空 Meilisearch[{}] 现有数据", meiliIndex);
 
             String scrollUrl = "http://localhost:" + vectorService.getQdrantPort()
@@ -177,7 +178,6 @@ public class KnowledgeController {
 
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
-            RestTemplate scrollClient = new RestTemplate();
 
             int totalSynced = 0;
             JsonNode nextOffset = null;
@@ -192,7 +192,7 @@ public class KnowledgeController {
                 }
 
                 HttpEntity<Map<String, Object>> entity = new HttpEntity<>(scrollBody, headers);
-                ResponseEntity<JsonNode> response = scrollClient.postForEntity(scrollUrl, entity, JsonNode.class);
+                ResponseEntity<JsonNode> response = restClient.postForEntity(scrollUrl, entity, JsonNode.class);
                 JsonNode result = response.getBody().path("result");
                 JsonNode points = result.path("points");
 
@@ -203,22 +203,17 @@ public class KnowledgeController {
                     JsonNode pl = pt.path("payload");
                     Map<String, Object> doc = new HashMap<>();
                     doc.put("id", pt.path("id").asText());
-                    doc.put("text", pl.has("text") ? pl.get("text").asText()
-                            : pl.has("content") ? pl.get("content").asText() : "");
-                    doc.put("file_path", pl.has("file_path") ? pl.get("file_path").asText()
-                            : pl.has("filePath") ? pl.get("filePath").asText() : "");
-                    doc.put("file_name", pl.has("file_name") ? pl.get("file_name").asText()
-                            : pl.has("fileName") ? pl.get("fileName").asText() : "");
-                    doc.put("chunk_index", pl.has("chunk_index") ? pl.get("chunk_index").asInt()
-                            : pl.has("chunkIndex") ? pl.get("chunkIndex").asInt() : 0);
+                    doc.put("text", payloadText(pl, "text", "content"));
+                    doc.put("file_path", payloadText(pl, "file_path", "filePath"));
+                    doc.put("file_name", payloadText(pl, "file_name", "fileName"));
+                    doc.put("chunk_index", payloadInt(pl, "chunk_index", "chunkIndex"));
                     doc.put("file_type", pl.path("file_type").asText(""));
                     doc.put("file_hash", pl.path("file_hash").asText(""));
                     docs.add(doc);
                 }
 
-                String meiliUrl = "http://localhost:7700/indexes/" + meiliIndex + "/documents";
                 HttpEntity<List<Map<String, Object>>> meiliEntity = new HttpEntity<>(docs, headers);
-                scrollClient.postForEntity(meiliUrl, meiliEntity, JsonNode.class);
+                restClient.postForEntity(meiliUrl, meiliEntity, JsonNode.class);
 
                 totalSynced += docs.size();
                 log.info("同步进度: {} 条写入 Meilisearch[{}]", totalSynced, meiliIndex);
@@ -236,6 +231,20 @@ public class KnowledgeController {
             log.error("同步失败: {}", e.getMessage());
             return error("同步失败: " + e.getMessage());
         }
+    }
+
+    /** 读取 payload 中首选字段（缺失时回退 fallbackKey）的文本值，均缺失返回 "" */
+    private String payloadText(JsonNode payload, String key, String fallbackKey) {
+        if (payload.has(key)) return payload.get(key).asText();
+        if (payload.has(fallbackKey)) return payload.get(fallbackKey).asText();
+        return "";
+    }
+
+    /** 读取 payload 中首选字段（缺失时回退 fallbackKey）的整数值，均缺失返回 0 */
+    private int payloadInt(JsonNode payload, String key, String fallbackKey) {
+        if (payload.has(key)) return payload.get(key).asInt();
+        if (payload.has(fallbackKey)) return payload.get(fallbackKey).asInt();
+        return 0;
     }
 
     /** 返回错误响应

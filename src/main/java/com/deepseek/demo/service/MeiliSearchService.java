@@ -1,5 +1,6 @@
 package com.deepseek.demo.service;
 
+import com.deepseek.demo.util.StringUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -64,10 +65,11 @@ public class MeiliSearchService {
 
             List<Map<String, Object>> results = parseHits(response.getBody());
             log.info("Meilisearch[{}] 搜索完成: 关键词={}, 结果数={}, 耗时={}ms",
-                    index, truncate(query, 30), results.size(), elapsed);
+                    index, StringUtils.truncate(query, 30), results.size(), elapsed);
             return results;
         } catch (Exception e) {
-            log.warn("Meilisearch 搜索失败(非致命): {} — {}", truncate(query, 30), e.getMessage());
+            log.warn("Meilisearch 搜索失败(非致命): {} — {}",
+                    StringUtils.truncate(query, 30), e.getMessage());
             return Collections.emptyList();
         }
     }
@@ -94,11 +96,5 @@ public class MeiliSearchService {
             rank++;
         }
         return results;
-    }
-
-    /** 截断长文本用于日志输出 */
-    private String truncate(String s, int maxLen) {
-        if (s == null) return null;
-        return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
     }
 }

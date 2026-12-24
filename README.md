@@ -118,6 +118,15 @@ python3 scripts/rag_eval/rag_eval.py --base-url http://localhost:8081
 └── pom.xml
 ```
 
+## 脚本说明
+
+| 脚本 | 用途 | 运行 |
+|------|------|------|
+| `ingestion-pipeline/ingest.py` | 多格式文档摄入：抽取 → 分块 → Ollama 向量化 → 写入 Qdrant/Meilisearch，支持增量更新与目录监听 | `python3 ingestion-pipeline/ingest.py <文档目录> --recreate --meili-url http://localhost:7700` |
+| `scripts/rag_eval/rag_eval.py` | RAG 评测：逐条调用 `/api/chat/knowledge`，输出 Hit@k / MRR / 关键词覆盖率 / 忠实度分布 | `python3 scripts/rag_eval/rag_eval.py --base-url http://localhost:8081` |
+| `scripts/pywc.py` | wc 风格的行/词/字符统计 CLI（练习脚本），支持 `--json`、`--chars` | `python3 scripts/pywc.py <文件>` |
+| `scripts/test_pywc.py` | `pywc.py` 的 pytest 单元测试 | `pytest scripts/test_pywc.py` |
+
 ## 依赖服务
 
 | 服务 | 用途 | 默认地址 |

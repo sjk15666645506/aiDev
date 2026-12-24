@@ -5,7 +5,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.util.HashSet;
 import java.util.Set;
 
 /**
@@ -31,7 +30,7 @@ public class CapabilityGuard {
 
         // 2. 从工具能力倒推适用的操作关键词
         Set<String> toolActionWords = CapabilityKeywords.extractFromCapabilities(
-                new HashSet<>(tool.getCapabilities()));
+                tool.getCapabilities());
 
         if (toolActionWords.isEmpty()) {
             return Result.pass();

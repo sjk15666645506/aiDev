@@ -11,6 +11,7 @@ import dev.langchain4j.data.message.UserMessage;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -49,7 +50,6 @@ public final class ChatMessageJsonUtil {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private static Map<String, Object> toMap(ChatMessage msg) {
         if (msg instanceof SystemMessage) {
             return Map.of("role", "system", "content", nullToEmpty(((SystemMessage) msg).text()));
@@ -62,7 +62,7 @@ public final class ChatMessageJsonUtil {
             return Map.of("role", "user", "content", nullToEmpty(text));
         } else if (msg instanceof AiMessage) {
             AiMessage am = (AiMessage) msg;
-            Map<String, Object> map = new java.util.LinkedHashMap<>();
+            Map<String, Object> map = new LinkedHashMap<>();
             map.put("role", "assistant");
             map.put("content", am.text());
             if (am.hasToolExecutionRequests()) {
@@ -92,13 +92,13 @@ public final class ChatMessageJsonUtil {
         String content = (String) map.get("content");
 
         if ("system".equals(role)) {
-            return SystemMessage.from(content != null ? content : "");
+            return SystemMessage.from(nullToEmpty(content));
         } else if ("user".equals(role)) {
             String name = (String) map.get("name");
             if (name != null) {
-                return UserMessage.from(name, content != null ? content : "");
+                return UserMessage.from(name, nullToEmpty(content));
             }
-            return UserMessage.from(content != null ? content : "");
+            return UserMessage.from(nullToEmpty(content));
         } else if ("assistant".equals(role)) {
             List<Map<String, Object>> toolCalls = (List<Map<String, Object>>) map.get("tool_calls");
             if (toolCalls != null && !toolCalls.isEmpty()) {
@@ -116,14 +116,14 @@ public final class ChatMessageJsonUtil {
                 }
                 return new AiMessage(requests);
             }
-            return AiMessage.from(content != null ? content : "");
+            return AiMessage.from(nullToEmpty(content));
         } else if ("tool".equals(role)) {
             String toolCallId = (String) map.get("tool_call_id");
             String name = (String) map.get("name");
             return new ToolExecutionResultMessage(
-                    toolCallId != null ? toolCallId : "",
-                    name != null ? name : "",
-                    content != null ? content : "");
+                    nullToEmpty(toolCallId),
+                    nullToEmpty(name),
+                    nullToEmpty(content));
         }
         throw new IllegalArgumentException("Unknown message role: " + role);
     }

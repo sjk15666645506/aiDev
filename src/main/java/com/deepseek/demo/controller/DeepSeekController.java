@@ -16,7 +16,9 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.*;
+import java.util.function.Consumer;
 
 @RestController
 @RequestMapping("/api/chat")
@@ -94,23 +96,9 @@ public class DeepSeekController {
         String message = request.get("message");
         log.info("收到流式请求: message={}", StringUtils.truncate(message, 50));
 
-        StreamingResponseBody body = outputStream -> {
-            try {
-                deepSeekService.chatStream(message, chunk -> writeChunk(chunk, outputStream));
-                writeDone(outputStream);
-                log.info("流式响应完成");
-            } catch (RuntimeException e) {
-                if (e.getCause() instanceof IOException) {
-                    log.info("客户端断开连接");
-                } else {
-                    log.error("流式处理异常", e);
-                }
-            }
-        };
-
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body);
+        return streamResponse(
+                outputStream -> deepSeekService.chatStream(message, chunk -> writeChunk(chunk, outputStream)),
+                "流式响应完成", "流式处理异常");
     }
 
     /**
@@ -127,23 +115,10 @@ public class DeepSeekController {
         log.info("收到流式请求(带系统提示): system={}, message={}",
                 StringUtils.truncate(system, 30), StringUtils.truncate(message, 50));
 
-        StreamingResponseBody body = outputStream -> {
-            try {
-                deepSeekService.chatStream(system + "\n" + message, chunk -> writeChunk(chunk, outputStream));
-                writeDone(outputStream);
-                log.info("流式响应完成");
-            } catch (RuntimeException e) {
-                if (e.getCause() instanceof IOException) {
-                    log.info("客户端断开连接");
-                } else {
-                    log.error("流式处理异常", e);
-                }
-            }
-        };
-
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body);
+        return streamResponse(
+                outputStream -> deepSeekService.chatStream(system + "\n" + message,
+                        chunk -> writeChunk(chunk, outputStream)),
+                "流式响应完成", "流式处理异常");
     }
 
     /**
@@ -225,22 +200,29 @@ public class DeepSeekController {
         log.info("收到知识库流式请求: question={}, limit={}, historySize={}",
                 StringUtils.truncate(question, 50), limit, history == null ? 0 : history.size());
 
+        return streamResponse(
+                outputStream -> generalRagService.ragChatStream(question, limit, history,
+                        sources -> writeSources(sources, outputStream),
+                        chunk -> writeChunk(chunk, outputStream)),
+                "知识库流式响应完成", "知识库流式处理异常");
+    }
+
+    /** 构造流式响应：执行写出逻辑、写入结束标记并记录完成/异常日志 */
+    private ResponseEntity<StreamingResponseBody> streamResponse(Consumer<OutputStream> writer,
+                                                                 String doneLog, String errorLog) {
         StreamingResponseBody body = outputStream -> {
             try {
-                generalRagService.ragChatStream(question, limit, history,
-                        sources -> writeSources(sources, outputStream),
-                        new ConsumerWriter(outputStream));
+                writer.accept(outputStream);
                 writeDone(outputStream);
-                log.info("知识库流式响应完成");
+                log.info(doneLog);
             } catch (RuntimeException e) {
                 if (e.getCause() instanceof IOException) {
                     log.info("客户端断开连接");
                 } else {
-                    log.error("知识库流式处理异常", e);
+                    log.error(errorLog, e);
                 }
             }
         };
-
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body);
@@ -295,32 +277,5 @@ public class DeepSeekController {
         outputStream.write(objectMapper.writeValueAsBytes(done));
         outputStream.write('\n');
         outputStream.flush();
-    }
-
-    /**
-     * 将流式响应字符逐个写入 OutputStream（JSON lines 格式）
-     */
-    /** 流式 Consumer：将 LLM 输出逐字符写入 SSE 响应流 */
-    private class ConsumerWriter implements java.util.function.Consumer<String> {
-        private final java.io.OutputStream outputStream;
-
-        ConsumerWriter(java.io.OutputStream outputStream) {
-            this.outputStream = outputStream;
-        }
-
-        @Override
-        public void accept(String chunk) {
-            for (char c : chunk.toCharArray()) {
-                try {
-                    Map<String, Object> data = new HashMap<>();
-                    data.put("reply", String.valueOf(c));
-                    outputStream.write(objectMapper.writeValueAsBytes(data));
-                    outputStream.write('\n');
-                    outputStream.flush();
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
-            }
-        }
     }
 }

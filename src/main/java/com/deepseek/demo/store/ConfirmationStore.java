@@ -121,6 +121,20 @@ public class ConfirmationStore {
         return KEY_PREFIX + confirmationId;
     }
 
+    private void markRedisOk() {
+        if (redisDegraded) {
+            redisDegraded = false;
+            log.warn("Redis 已恢复，退出本地缓存降级模式");
+        }
+    }
+
+    private void markRedisDown(RedisConnectionFailureException e) {
+        if (!redisDegraded) {
+            redisDegraded = true;
+            log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
+        }
+    }
+
     public String createPlanConfirmation(String conversationId, List<Map<String, Object>> plan) {
         ConfirmationState state = new ConfirmationState();
         state.setConversationId(conversationId);
@@ -149,10 +163,7 @@ public class ConfirmationStore {
             String json = objectMapper.writeValueAsString(state);
             redisTemplate.opsForValue().set(key(confirmationId), json,
                     EXPIRATION_MINUTES, TimeUnit.MINUTES);
-            if (redisDegraded) {
-                redisDegraded = false;
-                log.warn("Redis 已恢复，退出本地缓存降级模式");
-            }
+            markRedisOk();
             log.info("已创建 {} 确认点: id={}, conversationId={}",
                     state.getType(), confirmationId, state.getConversationId());
             return confirmationId;
@@ -160,10 +171,7 @@ public class ConfirmationStore {
             log.error("确认点序列化失败", e);
             throw new RuntimeException("确认点创建失败", e);
         } catch (RedisConnectionFailureException e) {
-            if (!redisDegraded) {
-                redisDegraded = true;
-                log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
-            }
+            markRedisDown(e);
             localCache.put(confirmationId, state);
             log.info("已创建 {} 确认点(本地缓存): id={}, conversationId={}",
                     state.getType(), confirmationId, state.getConversationId());
@@ -174,19 +182,13 @@ public class ConfirmationStore {
     public ConfirmationState get(String confirmationId) {
         try {
             String json = redisTemplate.opsForValue().get(key(confirmationId));
-            if (redisDegraded) {
-                redisDegraded = false;
-                log.warn("Redis 已恢复，退出本地缓存降级模式");
-            }
+            markRedisOk();
             if (json == null) {
                 return null;
             }
             return objectMapper.readValue(json, ConfirmationState.class);
         } catch (RedisConnectionFailureException e) {
-            if (!redisDegraded) {
-                redisDegraded = true;
-                log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
-            }
+            markRedisDown(e);
             return localCache.get(confirmationId);
         } catch (JsonProcessingException e) {
             log.warn("确认点反序列化失败: confirmationId={}", confirmationId, e);
@@ -202,17 +204,11 @@ public class ConfirmationStore {
                 String json = objectMapper.writeValueAsString(state);
                 redisTemplate.opsForValue().set(key(confirmationId), json,
                         EXPIRATION_MINUTES, TimeUnit.MINUTES);
-                if (redisDegraded) {
-                    redisDegraded = false;
-                    log.warn("Redis 已恢复，退出本地缓存降级模式");
-                }
+                markRedisOk();
             } catch (JsonProcessingException e) {
                 log.error("确认点序列化失败", e);
             } catch (RedisConnectionFailureException e) {
-                if (!redisDegraded) {
-                    redisDegraded = true;
-                    log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
-                }
+                markRedisDown(e);
                 localCache.put(confirmationId, state);
             }
         }

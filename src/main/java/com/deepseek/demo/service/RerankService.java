@@ -18,7 +18,7 @@ public class RerankService {
 
     private static final Logger log = LoggerFactory.getLogger(RerankService.class);
 
-    private static final int CANDIDATE_TEXT_LIMIT = 300;
+    private static final int CANDIDATE_TEXT_LIMIT = 800;
     private static final String RERANK_SYSTEM_PROMPT =
             "你是检索结果重排器。根据用户问题评估每个候选片段的相关性，输出 JSON 数组，"
                     + "每项格式 {\"index\": 候选编号, \"score\": 0 到 10 的分数}，按相关性从高到低排序，不要输出其他内容。";
@@ -64,12 +64,10 @@ public class RerankService {
             // 未被打分的候选排在有分候选之后，保持原相对顺序
             order.sort((a, b) -> Double.compare(
                     scores.getOrDefault(b, -1.0), scores.getOrDefault(a, -1.0)));
-            List<Map<String, Object>> ranked = new ArrayList<>();
-            for (int idx : order) {
-                ranked.add(pool.get(idx - 1));
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (int i = 0; i < Math.min(limit, order.size()); i++) {
+                result.add(pool.get(order.get(i) - 1));
             }
-            List<Map<String, Object>> result = new ArrayList<>(
-                    ranked.subList(0, Math.min(limit, ranked.size())));
             log.info("Rerank 完成: query={}, 候选={}, 返回={}",
                     StringUtils.truncate(query, 50), pool.size(), result.size());
             return result;
@@ -80,11 +78,15 @@ public class RerankService {
         }
     }
 
-    /** 候选按编号拼接进提示词，每个片段截断以控制 token 开销 */
+    /** 候选按编号拼接进提示词；优先用命中分片原文（matched_text），避免扩展上下文前缀掩盖命中内容 */
     private String buildPrompt(String query, List<Map<String, Object>> candidates) {
         StringBuilder sb = new StringBuilder("用户问题: ").append(query).append("\n\n候选片段:\n");
         for (int i = 0; i < candidates.size(); i++) {
-            Object text = candidates.get(i).get("text");
+            Map<String, Object> candidate = candidates.get(i);
+            Object text = candidate.get("matched_text");
+            if (text == null) {
+                text = candidate.get("text");
+            }
             sb.append('[').append(i + 1).append("] ")
                     .append(StringUtils.truncate(text == null ? "" : text.toString(), CANDIDATE_TEXT_LIMIT))
                     .append('\n');

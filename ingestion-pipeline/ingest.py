@@ -121,14 +121,6 @@ def read_text_safe(path: Path) -> str:
         return path.read_text(encoding="latin-1", errors="replace")
 
 
-def extract_markdown(path: Path) -> str:
-    return read_text_safe(path)
-
-
-def extract_txt(path: Path) -> str:
-    return read_text_safe(path)
-
-
 def extract_docx(path: Path) -> str:
     from docx import Document
     doc = Document(str(path))
@@ -146,27 +138,27 @@ def extract_pptx(path: Path) -> str:
     return "\n\n".join(texts)
 
 
-def extract_html(path: Path) -> str:
+def _html_to_text(html: str) -> str:
     from bs4 import BeautifulSoup
-    soup = BeautifulSoup(read_text_safe(path), "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "header"]):
         tag.decompose()
     return soup.get_text("\n", strip=True)
 
 
+def extract_html(path: Path) -> str:
+    return _html_to_text(read_text_safe(path))
+
+
 def extract_epub(path: Path) -> str:
     """从 EPUB（ZIP + XHTML）中提取纯文本"""
     import zipfile
-    from bs4 import BeautifulSoup
     texts: list[str] = []
     with zipfile.ZipFile(path) as zf:
         for name in sorted(zf.namelist()):
             if not name.startswith(".") and name.endswith((".xhtml", ".html", ".htm")):
                 try:
-                    soup = BeautifulSoup(zf.read(name), "html.parser")
-                    for tag in soup(["script", "style", "nav", "footer", "header"]):
-                        tag.decompose()
-                    text = soup.get_text("\n", strip=True)
+                    text = _html_to_text(zf.read(name))
                     if text:
                         texts.append(text)
                 except Exception:
@@ -174,17 +166,13 @@ def extract_epub(path: Path) -> str:
     return "\n\n".join(texts)
 
 
-def extract_code(path: Path) -> str:
-    return read_text_safe(path)
-
-
 def extract_image(path: Path, vision_model: str, max_size: int) -> str | None:
     return describe_image(path, vision_model, max_size)
 
 
 EXTRACTORS: dict[str, Any] = {
-    ".md": extract_markdown, ".markdown": extract_markdown,
-    ".txt": extract_txt,
+    ".md": read_text_safe, ".markdown": read_text_safe,
+    ".txt": read_text_safe,
     ".docx": extract_docx,
     ".pptx": extract_pptx,
     ".html": extract_html, ".htm": extract_html,
@@ -237,12 +225,9 @@ def _split_recursive(text: str, max_chars: int) -> list[str]:
                 result.append(buf)
                 buf = seg
             else:
-                buf = (buf + seg) if buf else seg
+                buf = buf + seg if buf else seg
         if buf:
-            if len(buf) <= max_chars:
-                result.append(buf)
-            else:
-                result.extend(_split_recursive(buf, max_chars))
+            result.extend(_split_recursive(buf, max_chars))
         return result
 
     # Last resort: hard character cut
@@ -386,7 +371,7 @@ def process_file(path: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
         if text is None:
             return []
     elif ext in CODE_EXTS:
-        text = extract_code(path)
+        text = read_text_safe(path)
     else:
         return []
 
@@ -425,50 +410,43 @@ def process_file(path: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
 # Qdrant operations
 # ---------------------------------------------------------------------------
 
-def qdrant_indexed_files(qdrant: QdrantClient, collection: str) -> dict[str, str]:
-    """Return {file_path: file_hash} for every point in the collection."""
-    indexed: dict[str, str] = {}
+def _scroll_points(qdrant: QdrantClient, collection: str, payload_fields: list[str]):
     offset: str | int | None = None
     while True:
         points, offset = qdrant.scroll(
             collection_name=collection,
-            with_payload=["file_path", "file_hash"],
+            with_payload=payload_fields,
             with_vectors=False,
             limit=1000,
             offset=offset,
         )
-        for pt in points:
-            fp = pt.payload.get("file_path")
-            fh = pt.payload.get("file_hash")
-            if fp:
-                indexed[str(fp)] = str(fh or "")
+        yield from points
         if offset is None:
             break
+
+
+def qdrant_indexed_files(qdrant: QdrantClient, collection: str) -> dict[str, str]:
+    """Return {file_path: file_hash} for every point in the collection."""
+    indexed: dict[str, str] = {}
+    for pt in _scroll_points(qdrant, collection, ["file_path", "file_hash"]):
+        fp = pt.payload.get("file_path")
+        fh = pt.payload.get("file_hash")
+        if fp:
+            indexed[str(fp)] = str(fh or "")
     return indexed
 
 
 def qdrant_indexed_detail(qdrant: QdrantClient, collection: str) -> dict[str, dict[str, Any]]:
     """Return {file_path: {hash, chunks, type}} for every indexed file."""
     detail: dict[str, dict[str, Any]] = defaultdict(lambda: {"hash": "", "chunks": 0, "type": ""})
-    offset: str | int | None = None
-    while True:
-        points, offset = qdrant.scroll(
-            collection_name=collection,
-            with_payload=["file_path", "file_hash", "file_type"],
-            with_vectors=False,
-            limit=1000,
-            offset=offset,
-        )
-        for pt in points:
-            fp = pt.payload.get("file_path")
-            if not fp:
-                continue
-            fp = str(fp)
-            detail[fp]["hash"] = str(pt.payload.get("file_hash") or "")
-            detail[fp]["chunks"] += 1
-            detail[fp]["type"] = str(pt.payload.get("file_type") or "")
-        if offset is None:
-            break
+    for pt in _scroll_points(qdrant, collection, ["file_path", "file_hash", "file_type"]):
+        fp = pt.payload.get("file_path")
+        if not fp:
+            continue
+        fp = str(fp)
+        detail[fp]["hash"] = str(pt.payload.get("file_hash") or "")
+        detail[fp]["chunks"] += 1
+        detail[fp]["type"] = str(pt.payload.get("file_type") or "")
     return dict(detail)
 
 
@@ -644,6 +622,25 @@ def get_vector_name(qdrant: QdrantClient, collection: str) -> str | None:
 # Commands: sync, list, list-collections, watch
 # ---------------------------------------------------------------------------
 
+def _collect_chunks(disk_files: dict[Path, str], args: argparse.Namespace,
+                    root: Path | None = None, log_each: bool = False) -> list[dict[str, Any]]:
+    all_chunks: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=args.parallel) as pool:
+        futures = {pool.submit(process_file, fp, args): fp for fp in disk_files}
+        for fut in as_completed(futures):
+            fp = futures[fut]
+            try:
+                chunks = fut.result()
+            except Exception as exc:
+                log.error("Failed to process %s: %s", fp, exc)
+                continue
+            if chunks:
+                if log_each:
+                    log.info("  %s → %d chunks", fp.relative_to(root), len(chunks))
+                all_chunks.extend(chunks)
+    return all_chunks
+
+
 def cmd_sync(root: Path, args: argparse.Namespace) -> None:
     """Full or incremental sync of a directory into a Qdrant collection."""
     disk_files = discover_files(root)
@@ -651,18 +648,7 @@ def cmd_sync(root: Path, args: argparse.Namespace) -> None:
 
     # ---- Preview: collect chunks without touching Qdrant ----
     if args.dry_run and args.recreate:
-        all_chunks: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-            futures = {pool.submit(process_file, fp, args): fp for fp in disk_files}
-            for fut in as_completed(futures):
-                fp = futures[fut]
-                try:
-                    chunks = fut.result()
-                except Exception as exc:
-                    log.error("Failed to process %s: %s", fp, exc)
-                    continue
-                if chunks:
-                    all_chunks.extend(chunks)
+        all_chunks = _collect_chunks(disk_files, args)
         for i, c in enumerate(all_chunks[:10]):
             print(f"\n--- chunk {i} ({c['metadata']['file_name']}) ---")
             print(c["text"][:300])
@@ -685,19 +671,7 @@ def cmd_sync(root: Path, args: argparse.Namespace) -> None:
 
     # ---- Full rebuild ----
     if args.recreate:
-        all_chunks: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-            futures = {pool.submit(process_file, fp, args): fp for fp in disk_files}
-            for fut in as_completed(futures):
-                fp = futures[fut]
-                try:
-                    chunks = fut.result()
-                except Exception as exc:
-                    log.error("Failed to process %s: %s", fp, exc)
-                    continue
-                if chunks:
-                    log.info("  %s → %d chunks", fp.relative_to(root), len(chunks))
-                all_chunks.extend(chunks)
+        all_chunks = _collect_chunks(disk_files, args, root=root, log_each=True)
 
         log.info("Total: %d chunks from %d files", len(all_chunks), len(disk_files))
 
@@ -1014,7 +988,7 @@ def main() -> None:
     args = build_parser().parse_args()
     setup_logging(args.verbose)
 
-    # Auto-detect collection from directory name
+    # Placeholder until the directory is known (list modes keep it)
     if args.collection is None:
         args.collection = "documents"
 
@@ -1040,7 +1014,8 @@ def main() -> None:
         log.error("Not a directory: %s", root)
         sys.exit(1)
 
-    # Auto-detect collection from directory basename if not explicitly set
+    # Replace the placeholder with the directory basename; an explicit
+    # --collection documents is indistinguishable and also replaced.
     if args.collection == "documents":
         args.collection = root.name
 

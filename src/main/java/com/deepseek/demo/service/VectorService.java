@@ -110,16 +110,10 @@ public class VectorService implements IVectorSearchService {
                                                 int limit) {
         int k = 60;
         Map<String, Double> rrfMap = new LinkedHashMap<>();
-        for (int i = 0; i < qdrantResults.size(); i++) {
-            String id = (String) qdrantResults.get(i).get("id");
-            if (id != null) rrfMap.merge(id, 1.0 / (k + i), Double::sum);
-        }
-        for (int i = 0; i < meiliResults.size(); i++) {
-            String id = (String) meiliResults.get(i).get("id");
-            if (id != null) rrfMap.merge(id, 1.0 / (k + i), Double::sum);
-        }
+        addRrfScores(rrfMap, qdrantResults, k);
+        addRrfScores(rrfMap, meiliResults, k);
 
-        List<String> sortedIds = rrfMap.entrySet().stream()
+        List<String> sortedKeys = rrfMap.entrySet().stream()
                 .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
                 .limit(limit)
                 .map(Map.Entry::getKey)
@@ -127,23 +121,39 @@ public class VectorService implements IVectorSearchService {
 
         Map<String, Map<String, Object>> allDocs = new LinkedHashMap<>();
         for (Map<String, Object> doc : qdrantResults) {
-            String id = (String) doc.get("id");
-            if (id != null) allDocs.put(id, doc);
+            String key = fusionKey(doc);
+            if (key != null) allDocs.put(key, doc);
         }
         for (Map<String, Object> doc : meiliResults) {
-            String id = (String) doc.get("id");
-            if (id != null) allDocs.putIfAbsent(id, doc);
+            String key = fusionKey(doc);
+            if (key != null) allDocs.putIfAbsent(key, doc);
         }
 
         List<Map<String, Object>> merged = new ArrayList<>();
-        for (String id : sortedIds) {
-            Map<String, Object> doc = allDocs.get(id);
-            if (doc != null) {
-                doc.put("score", rrfMap.get(id));
-                merged.add(doc);
-            }
+        for (String key : sortedKeys) {
+            Map<String, Object> doc = allDocs.get(key);
+            doc.put("score", rrfMap.get(key));
+            merged.add(doc);
         }
         return merged;
+    }
+
+    private void addRrfScores(Map<String, Double> rrfMap, List<Map<String, Object>> docs, int k) {
+        for (int i = 0; i < docs.size(); i++) {
+            String key = fusionKey(docs.get(i));
+            if (key != null) rrfMap.merge(key, 1.0 / (k + i), Double::sum);
+        }
+    }
+
+    /** 两路同一分片的 id 可能不同（Qdrant uuid vs Meilisearch md5），按文件路径+分片号统一融合键 */
+    private static String fusionKey(Map<String, Object> doc) {
+        Object filePath = doc.get("file_path");
+        Object chunkIndex = doc.get("chunk_index");
+        if (filePath != null && !filePath.toString().isEmpty() && chunkIndex != null) {
+            return filePath + "#" + chunkIndex;
+        }
+        Object id = doc.get("id");
+        return id == null ? null : id.toString();
     }
 
     // ═══════════════════════════════════════════
@@ -222,6 +232,8 @@ public class VectorService implements IVectorSearchService {
             }
 
             for (Map<String, Object> r : results) {
+                // 保留命中分片原文供精排使用，text 再替换为扩展上下文
+                r.put("matched_text", r.get("text"));
                 String fp = (String) r.get("file_path");
                 if (fp != null && contextMap.containsKey(fp)) {
                     r.put("text", contextMap.get(fp));

@@ -1,6 +1,7 @@
 package com.deepseek.demo.service;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -38,7 +39,7 @@ class CapabilityKeywords {
     /**
      * 从工具的 capabilities 列表中提取操作关键词。
      */
-    static Set<String> extractFromCapabilities(Set<String> capabilities) {
+    static Set<String> extractFromCapabilities(Collection<String> capabilities) {
         return capabilities.stream()
                 .map(cap -> CAPABILITY_KEYWORD_MAP.getOrDefault(cap, Set.of(cap)))
                 .flatMap(Set::stream)

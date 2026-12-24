@@ -4,6 +4,7 @@ import com.deepseek.demo.annotation.ActionType;
 import com.deepseek.demo.annotation.Tool;
 import com.deepseek.demo.annotation.ToolDomain;
 import com.deepseek.demo.annotation.ToolParam;
+import com.deepseek.demo.util.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -40,12 +41,7 @@ public class ExternalTools {
           },
           action = ActionType.WRITE)
     public String sendFeishuMessage(String webhookUrl, String content) {
-        log.info("发送飞书消息: webhookUrl={}, content={}", webhookUrl, truncate(content, 50));
+        log.info("发送飞书消息: webhookUrl={}, content={}", webhookUrl, StringUtils.truncate(content, 50));
         return "飞书消息发送成功";
-    }
-
-    private String truncate(String s, int maxLen) {
-        if (s == null) return null;
-        return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
     }
 }

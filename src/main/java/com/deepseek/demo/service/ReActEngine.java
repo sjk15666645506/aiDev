@@ -113,6 +113,11 @@ public class ReActEngine {
             // ——已确认计划，逐个执行——
             List<Map<String, Object>> approvedPlan = conversationStore.getApprovedPlan(conversationId);
             int skippedCount = 0;
+            String lastUserMessage = messages.stream()
+                    .filter(m -> m instanceof UserMessage)
+                    .map(m -> ((UserMessage) m).singleText())
+                    .reduce((first, second) -> second)
+                    .orElse("");
 
             for (int t = 0; t < toolCalls.size(); t++) {
                 ToolExecutionRequest tc = toolCalls.get(t);
@@ -138,11 +143,6 @@ public class ReActEngine {
                 }
 
                 // CapabilityGuard 校验
-                String lastUserMessage = messages.stream()
-                        .filter(m -> m instanceof UserMessage)
-                        .map(m -> ((UserMessage) m).singleText())
-                        .reduce((first, second) -> second)
-                        .orElse("");
                 CapabilityGuard.Result guardResult = capabilityGuard.validate(lastUserMessage, meta);
                 if (!guardResult.isPassed()) {
                     log.warn("能力校验不通过: tool={}, reason={}", toolName, guardResult.getReason());
@@ -206,21 +206,22 @@ public class ReActEngine {
                 // tool not found, keep READ
             }
 
-            try {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> args = objectMapper.readValue(tc.arguments(), Map.class);
-                item.put("args", args);
-            } catch (Exception e) {
-                item.put("args", Collections.singletonMap("raw", tc.arguments()));
-            }
+            item.put("args", parseArgs(tc.arguments()));
             plan.add(item);
         }
 
         String confirmationId = confirmationStore.createPlanConfirmation(
                 conversationId, plan);
 
-        long readCount = plan.stream().filter(p -> "READ".equals(p.get("action"))).count();
-        long writeCount = plan.stream().filter(p -> "WRITE".equals(p.get("action"))).count();
+        long readCount = 0;
+        long writeCount = 0;
+        for (Map<String, Object> item : plan) {
+            if ("READ".equals(item.get("action"))) {
+                readCount++;
+            } else if ("WRITE".equals(item.get("action"))) {
+                writeCount++;
+            }
+        }
 
         ConfirmationPoint cp = new ConfirmationPoint();
         cp.setConfirmationId(confirmationId);
@@ -250,16 +251,7 @@ public class ReActEngine {
         cp.setType("exec");
         cp.setTool(toolCall.name());
 
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> args = objectMapper.readValue(toolCall.arguments(), Map.class);
-            cp.setArgs(args);
-        } catch (Exception e) {
-            Map<String, Object> rawArgs = new LinkedHashMap<>();
-            rawArgs.put("raw", toolCall.arguments());
-            cp.setArgs(rawArgs);
-        }
-
+        cp.setArgs(parseArgs(toolCall.arguments()));
         cp.setReasoning("即将执行写操作，请确认");
         cp.setCreatedAt(System.currentTimeMillis());
 
@@ -272,6 +264,18 @@ public class ReActEngine {
     // ═══════════════════════════════════════════
     //  Helpers
     // ═══════════════════════════════════════════
+
+    private Map<String, Object> parseArgs(String arguments) {
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> args = objectMapper.readValue(arguments, Map.class);
+            return args;
+        } catch (Exception e) {
+            Map<String, Object> rawArgs = new LinkedHashMap<>();
+            rawArgs.put("raw", arguments);
+            return rawArgs;
+        }
+    }
 
     private boolean isInApprovedPlan(String toolName, List<Map<String, Object>> plan) {
         return plan.stream().anyMatch(item -> toolName.equals(item.get("tool")));

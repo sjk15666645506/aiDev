@@ -19,6 +19,8 @@ public class DomainRouter {
 
     private static final Logger log = LoggerFactory.getLogger(DomainRouter.class);
 
+    private static final String CLASSIFIER_PROMPT = buildClassifierPrompt();
+
     private final ILlmService deepSeekService;
 
     public DomainRouter(ILlmService deepSeekService) {
@@ -31,8 +33,7 @@ public class DomainRouter {
      */
     public ToolDomain classify(String userMessage) {
         try {
-            String systemPrompt = buildClassifierPrompt();
-            String response = deepSeekService.chatWithSystem(systemPrompt, userMessage);
+            String response = deepSeekService.chatWithSystem(CLASSIFIER_PROMPT, userMessage);
 
             if (response == null || response.isBlank()) {
                 log.warn("分类器返回空，降级为 SEARCH");
@@ -51,7 +52,7 @@ public class DomainRouter {
     /**
      * 构建领域分类器的系统提示词。
      */
-    private String buildClassifierPrompt() {
+    private static String buildClassifierPrompt() {
         StringBuilder sb = new StringBuilder();
         sb.append("你是一个领域分类器。请判断用户请求属于以下哪个领域，只返回领域名称本身，不要返回其他内容。\n\n");
 

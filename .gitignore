@@ -39,7 +39,7 @@ build/
 .DS_Store
 
 ### Maven local repo ###
-D:/maven-repository/
+D:
 
 ### IDE ###
 .idea/
@@ -56,4 +56,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+ingestion-pipeline/collect.log
 

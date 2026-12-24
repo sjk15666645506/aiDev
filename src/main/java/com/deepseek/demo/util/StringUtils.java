@@ -26,7 +26,7 @@ public final class StringUtils {
         if (msg.contains("401") || msg.contains("Unauthorized") || msg.contains("API key")) {
             return "DeepSeek API Key 无效，请检查配置";
         }
-        if (msg.contains("5") && (msg.contains("50") || msg.contains("Internal Server Error"))) {
+        if (msg.contains("50") || msg.contains("Internal Server Error")) {
             return "DeepSeek 服务端错误，请稍后重试";
         }
         return "分析服务暂不可用: " + msg;

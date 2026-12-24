@@ -88,19 +88,18 @@ public class LangChain4jLlmService implements ILlmService {
     @Override
     public String chat(String userMessage) {
         log.info("非流式请求: message={}", truncate(userMessage, 50));
-        ChatResponse response = chatModel.chat(
-                Collections.singletonList(UserMessage.from(userMessage)));
-        String reply = response.aiMessage().text();
-        log.info("非流式响应完成: replyLength={}", reply != null ? reply.length() : 0);
-        return reply;
+        return doChat(Collections.singletonList(UserMessage.from(userMessage)));
     }
 
     @Override
     public String chatWithSystem(String systemPrompt, String userMessage) {
         log.info("非流式请求(带系统提示): system={}, message={}",
                 truncate(systemPrompt, 30), truncate(userMessage, 50));
-        ChatResponse response = chatModel.chat(
-                List.of(SystemMessage.from(systemPrompt), UserMessage.from(userMessage)));
+        return doChat(List.of(SystemMessage.from(systemPrompt), UserMessage.from(userMessage)));
+    }
+
+    private String doChat(List<ChatMessage> messages) {
+        ChatResponse response = chatModel.chat(messages);
         String reply = response.aiMessage().text();
         log.info("非流式响应完成: replyLength={}", reply != null ? reply.length() : 0);
         return reply;

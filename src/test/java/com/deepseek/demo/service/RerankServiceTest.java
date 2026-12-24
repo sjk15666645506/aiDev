@@ -65,7 +65,7 @@ class RerankServiceTest {
     @Test
     void shouldTruncateLongCandidateTextInPrompt() {
         RerankService service = new RerankService(llmService, objectMapper, true, 10);
-        String longText = "长".repeat(400);
+        String longText = "长".repeat(1000);
         Map<String, Object> c1 = new HashMap<>();
         c1.put("id", "c1");
         c1.put("text", longText);
@@ -79,7 +79,30 @@ class RerankServiceTest {
 
         ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
         verify(llmService).chatWithSystem(anyString(), promptCaptor.capture());
-        assertTrue(promptCaptor.getValue().contains("长".repeat(300) + "..."));
+        assertTrue(promptCaptor.getValue().contains("长".repeat(800) + "..."));
+    }
+
+    @Test
+    void shouldPreferMatchedTextOverExpandedText() {
+        RerankService service = new RerankService(llmService, objectMapper, true, 10);
+        Map<String, Object> c1 = new HashMap<>();
+        c1.put("id", "c1");
+        c1.put("matched_text", "命中原文");
+        c1.put("text", "扩展上下文（前缀很长）");
+        Map<String, Object> c2 = new HashMap<>();
+        c2.put("id", "c2");
+        c2.put("text", "无原文回退");
+        when(llmService.chatWithSystem(anyString(), anyString()))
+                .thenReturn("[{\"index\":1,\"score\":5},{\"index\":2,\"score\":3}]");
+
+        service.rerank("问题", List.of(c1, c2), 5);
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(llmService).chatWithSystem(anyString(), promptCaptor.capture());
+        String prompt = promptCaptor.getValue();
+        assertTrue(prompt.contains("[1] 命中原文"));
+        assertFalse(prompt.contains("扩展上下文"));
+        assertTrue(prompt.contains("[2] 无原文回退"));
     }
 
     @Test

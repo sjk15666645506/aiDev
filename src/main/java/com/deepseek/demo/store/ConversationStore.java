@@ -197,22 +197,30 @@ public class ConversationStore implements IConversationStore {
         return KEY_PREFIX + conversationId;
     }
 
+    private void markRedisOk() {
+        if (redisDegraded) {
+            redisDegraded = false;
+            log.warn("Redis 已恢复，退出本地缓存降级模式");
+        }
+    }
+
+    private void markRedisDown(RedisConnectionFailureException e) {
+        if (!redisDegraded) {
+            redisDegraded = true;
+            log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
+        }
+    }
+
     private ConversationState load(String conversationId) {
         try {
             String json = redisTemplate.opsForValue().get(key(conversationId));
-            if (redisDegraded) {
-                redisDegraded = false;
-                log.warn("Redis 已恢复，退出本地缓存降级模式");
-            }
+            markRedisOk();
             if (json == null) {
                 return new ConversationState();
             }
             return objectMapper.readValue(json, ConversationState.class);
         } catch (RedisConnectionFailureException e) {
-            if (!redisDegraded) {
-                redisDegraded = true;
-                log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
-            }
+            markRedisDown(e);
             ConversationState local = localCache.get(conversationId);
             if (local != null) {
                 return local;
@@ -232,17 +240,11 @@ public class ConversationStore implements IConversationStore {
             String json = objectMapper.writeValueAsString(state);
             redisTemplate.opsForValue().set(key(conversationId), json,
                     EXPIRATION_MINUTES, TimeUnit.MINUTES);
-            if (redisDegraded) {
-                redisDegraded = false;
-                log.warn("Redis 已恢复，退出本地缓存降级模式");
-            }
+            markRedisOk();
         } catch (JsonProcessingException e) {
             log.error("会话序列化失败: conversationId={}", conversationId, e);
         } catch (RedisConnectionFailureException e) {
-            if (!redisDegraded) {
-                redisDegraded = true;
-                log.warn("Redis 连接失败，切换到本地缓存降级模式", e);
-            }
+            markRedisDown(e);
             localCache.put(conversationId, state);
         }
     }

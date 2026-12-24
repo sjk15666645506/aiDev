@@ -95,10 +95,8 @@ public class GeneralRagService {
 
     /** 检索知识库：混合检索 → LLM 精排 → 阈值过滤与截断 */
     private List<Map<String, Object>> retrieveContexts(String question, int limit) {
-        List<Map<String, Object>> candidates = rerankService.rerank(
-                question, vectorService.searchDocsWithFullContent(question, limit), limit);
-        List<Map<String, Object>> contexts = filterAndTruncate(candidates);
-        return contexts == null ? List.of() : contexts;
+        return filterAndTruncate(rerankService.rerank(
+                question, vectorService.searchDocsWithFullContent(question, limit), limit));
     }
 
     /** 从上下文生成引用来源列表，index 与提示词中的 [编号] 一一对应 */
@@ -121,7 +119,7 @@ public class GeneralRagService {
      * 过滤低分结果并截断上下文
      */
     private List<Map<String, Object>> filterAndTruncate(List<Map<String, Object>> contexts) {
-        if (contexts == null || contexts.isEmpty()) return contexts;
+        if (contexts == null || contexts.isEmpty()) return List.of();
         // 阈值可配（rag.score-threshold），RRF 得分范围约 0.006~0.033（见 rrfMerge k=60）
         List<Map<String, Object>> filtered = contexts.stream()
                 .filter(ctx -> ((Number) ctx.getOrDefault("score", 0.0)).doubleValue() >= scoreThreshold)

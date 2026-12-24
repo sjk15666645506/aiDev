@@ -53,7 +53,6 @@ public class QdrantClient {
             docVectorName = detectVectorName(docCollection);
             if (docVectorName == null) {
                 createCollection(docCollection);
-                docVectorName = null;
             }
             log.info("QdrantClient 初始化完成: doc={}(vector={})", docCollection, docVectorName);
             new Thread(this::repairCollectionVectors,
@@ -69,6 +68,24 @@ public class QdrantClient {
         return "http://" + qdrantHost + ":" + qdrantPort + path;
     }
 
+    private HttpEntity<Object> jsonEntity(Object body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return new HttpEntity<>(body, headers);
+    }
+
+    private JsonNode postJson(String url, Object body) {
+        return restTemplate.postForEntity(url, jsonEntity(body), JsonNode.class).getBody();
+    }
+
+    private JsonNode exchangeJson(String url, HttpMethod method, Object body) {
+        return restTemplate.exchange(url, method, jsonEntity(body), JsonNode.class).getBody();
+    }
+
+    private void putJson(String url, Object body) {
+        restTemplate.put(url, jsonEntity(body));
+    }
+
     // ── Collection management ──
 
     public void createCollection(String collection) {
@@ -79,11 +96,8 @@ public class QdrantClient {
         Map<String, Object> body = new HashMap<>();
         body.put("vectors", vectorsConfig);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
         try {
-            restTemplate.exchange(url, HttpMethod.PUT, entity, JsonNode.class);
+            exchangeJson(url, HttpMethod.PUT, body);
             log.info("Collection 创建成功: {}", collection);
         } catch (HttpClientErrorException e) {
             if (e.getRawStatusCode() == 409) {
@@ -98,7 +112,6 @@ public class QdrantClient {
         String url = qdrantUrl("/collections/" + collection);
         try {
             ResponseEntity<JsonNode> resp = restTemplate.getForEntity(url, JsonNode.class);
-            if (!resp.getStatusCode().is2xxSuccessful()) return null;
             JsonNode vectors = resp.getBody().path("result").path("config").path("params").path("vectors");
             if (vectors.isObject() && vectors.has("size")) {
                 return null;
@@ -113,13 +126,6 @@ public class QdrantClient {
     // ── Search (REST API) ──
 
     public List<Map<String, Object>> search(String collection, float[] vector, int limit, String vectorName) {
-        return searchByRestApi(collection, vector, limit, vectorName);
-    }
-
-    // ── Search (REST API, 更鲁棒) ──
-
-    private List<Map<String, Object>> searchByRestApi(String collection, float[] vector,
-                                                       int limit, String vectorName) {
         String url = qdrantUrl("/collections/" + collection + "/points/search");
 
         Map<String, Object> body = new HashMap<>();
@@ -128,13 +134,8 @@ public class QdrantClient {
         body.put("with_payload", true);
         body.put("with_vector", false);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-
         try {
-            ResponseEntity<JsonNode> response = restTemplate.postForEntity(url, entity, JsonNode.class);
-            JsonNode result = response.getBody().path("result");
+            JsonNode result = postJson(url, body).path("result");
 
             List<Map<String, Object>> results = new ArrayList<>();
             if (result.isArray()) {
@@ -167,8 +168,6 @@ public class QdrantClient {
 
     public void repairCollectionVectors() {
         String scrollUrl = qdrantUrl("/collections/" + docCollection + "/points/scroll");
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
 
         int expectedDim = 768;
         int totalRemoved = 0;
@@ -180,17 +179,13 @@ public class QdrantClient {
                 body.put("with_payload", false);
                 body.put("with_vector", true);
 
-                HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-                ResponseEntity<JsonNode> response = restTemplate.postForEntity(scrollUrl, entity, JsonNode.class);
-                JsonNode points = response.getBody().path("result").path("points");
+                JsonNode responseBody = postJson(scrollUrl, body);
+                JsonNode points = responseBody.path("result").path("points");
                 if (!points.isArray() || points.size() == 0) break;
 
                 List<String> badIds = new ArrayList<>();
                 for (JsonNode p : points) {
-                    int dim = countVectorDimensions(p.path("vector"));
-                    if (dim != expectedDim && dim > 0) {
-                        badIds.add(p.path("id").asText());
-                    } else if (dim == 0) {
+                    if (countVectorDimensions(p.path("vector")) != expectedDim) {
                         badIds.add(p.path("id").asText());
                     }
                 }
@@ -201,7 +196,7 @@ public class QdrantClient {
                     totalRemoved += badIds.size();
                 }
 
-                JsonNode nextOffset = response.getBody().path("result").path("next_page_offset");
+                JsonNode nextOffset = responseBody.path("result").path("next_page_offset");
                 if (nextOffset.isNull()) break;
                 body.put("offset", nextOffset);
             }
@@ -232,10 +227,7 @@ public class QdrantClient {
         Map<String, Object> body = new HashMap<>();
         body.put("points", pointIds);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-        restTemplate.postForEntity(url, entity, JsonNode.class);
+        postJson(url, body);
         log.info("已删除 {} 个异常点", pointIds.size());
     }
 
@@ -255,11 +247,8 @@ public class QdrantClient {
         Map<String, Object> body = new HashMap<>();
         body.put("filter", filter);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
         try {
-            restTemplate.postForEntity(url, entity, JsonNode.class);
+            postJson(url, body);
             log.info("已删除文档旧分片: fileId={}", StringUtils.truncate(fileId, 80));
         } catch (Exception e) {
             log.warn("删除文档旧分片失败(非致命): fileId={} — {}",
@@ -295,10 +284,7 @@ public class QdrantClient {
         Map<String, Object> body = new HashMap<>();
         body.put("points", Collections.singletonList(point));
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-        restTemplate.put(url, entity);
+        putJson(url, body);
         log.info("写入文档库成功: id={}, fileId={}, chunk={}/{}",
                 StringUtils.truncate(id, 50), fileId, chunkIndex + 1, totalChunks);
     }
@@ -308,59 +294,20 @@ public class QdrantClient {
     public String scrollAndAssemble(String collection, String filePath) {
         String url = qdrantUrl("/collections/" + collection + "/points/scroll");
 
-        List<Object> should = new ArrayList<>();
-        for (String key : new String[]{"file_path", "filePath"}) {
-            Map<String, Object> mc = new HashMap<>();
-            mc.put("key", key);
-            Map<String, String> mv = new HashMap<>();
-            mv.put("value", filePath);
-            mc.put("match", mv);
-            should.add(mc);
-        }
         Map<String, Object> filter = new HashMap<>();
-        filter.put("should", should);
+        filter.put("should", buildFileMatchShould(filePath));
 
         Map<String, Object> body = new HashMap<>();
         body.put("filter", filter);
         body.put("limit", 100);
         body.put("with_payload", true);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-        ResponseEntity<JsonNode> response = restTemplate.postForEntity(url, entity, JsonNode.class);
-        JsonNode points = response.getBody().path("result").path("points");
-
-        if (points.size() == 0) return null;
-
-        List<JsonNode> sorted = new ArrayList<>();
-        points.forEach(sorted::add);
-        sorted.sort(Comparator.comparingInt(p -> {
-            JsonNode pl = p.path("payload");
-            return pl.has("chunk_index") ? pl.get("chunk_index").asInt(0)
-                    : pl.has("chunkIndex") ? pl.get("chunkIndex").asInt(0) : 0;
-        }));
-
-        StringBuilder full = new StringBuilder();
-        for (JsonNode p : sorted) {
-            String text = extractPayloadField(p.path("payload"), "text", "content");
-            if (text != null) full.append(text).append('\n');
-        }
-        return full.toString().strip();
+        JsonNode points = postJson(url, body).path("result").path("points");
+        return sortAndAssemble(points);
     }
 
     public String scrollWithRange(String collection, String filePath, int startIdx, int endIdx) {
         String url = qdrantUrl("/collections/" + collection + "/points/scroll");
-
-        List<Object> fileMatchOr = new ArrayList<>();
-        for (String key : new String[]{"file_path", "filePath"}) {
-            Map<String, Object> mc = new HashMap<>();
-            mc.put("key", key);
-            Map<String, String> mv = new HashMap<>();
-            mv.put("value", filePath);
-            mc.put("match", mv);
-            fileMatchOr.add(mc);
-        }
 
         Map<String, Object> range = new HashMap<>();
         range.put("gte", startIdx);
@@ -375,7 +322,7 @@ public class QdrantClient {
         }
 
         Map<String, Object> filter = new HashMap<>();
-        filter.put("must", fileMatchOr);
+        filter.put("must", buildFileMatchShould(filePath));
         filter.put("should", chunkIndexOr);
 
         Map<String, Object> body = new HashMap<>();
@@ -383,12 +330,24 @@ public class QdrantClient {
         body.put("limit", 100);
         body.put("with_payload", true);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
-        ResponseEntity<JsonNode> response = restTemplate.postForEntity(url, entity, JsonNode.class);
-        JsonNode points = response.getBody().path("result").path("points");
+        JsonNode points = postJson(url, body).path("result").path("points");
+        return sortAndAssemble(points);
+    }
 
+    private List<Object> buildFileMatchShould(String filePath) {
+        List<Object> fileMatchOr = new ArrayList<>();
+        for (String key : new String[]{"file_path", "filePath"}) {
+            Map<String, Object> mc = new HashMap<>();
+            mc.put("key", key);
+            Map<String, String> mv = new HashMap<>();
+            mv.put("value", filePath);
+            mc.put("match", mv);
+            fileMatchOr.add(mc);
+        }
+        return fileMatchOr;
+    }
+
+    private String sortAndAssemble(JsonNode points) {
         if (points.size() == 0) return null;
 
         List<JsonNode> sorted = new ArrayList<>();

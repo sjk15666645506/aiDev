@@ -395,7 +395,6 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
      */
     private String executeWithRetry(ToolMeta meta, Object[] methodArgs, String toolName) {
         int attempt = 0;
-        TimeoutException lastTimeout = null;
 
         while (attempt <= maxRetries) {
             if (attempt > 0) {
@@ -419,7 +418,6 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
                 Object result = future.get(defaultTimeoutSeconds, TimeUnit.SECONDS);
                 return result != null ? result.toString() : "";
             } catch (TimeoutException e) {
-                lastTimeout = e;
                 log.warn("工具执行超时: name={}, timeout={}s, attempt={}/{}",
                         toolName, defaultTimeoutSeconds, attempt, maxRetries + 1);
             } catch (ExecutionException e) {

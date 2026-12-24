@@ -184,8 +184,9 @@ public class DeepSeekController {
 
     /**
      * 通用知识库问答（非流式）—— 搜索文档库，自动组装完整文档内容
-     * 请求体: {"question": "xxx", "limit": 5}
-     * 响应: {"reply": "回答"}
+     * 请求体: {"question": "xxx", "limit": 5, "history": [{"role": "user", "content": "..."}]}（history 可选，用于多轮指代消解）
+     * 响应: {"reply": "回答", "sources": [{"index": 1, "file_name": "...", "file_path": "...", "chunk_index": 0, "score": 0.016}],
+     *       "verification": {"faithfulness": "HIGH|MEDIUM|LOW", "reason": "..."}}（verification 仅在开启校验且成功时返回）
      */
     @PostMapping("/knowledge")
     public Map<String, Object> knowledgeChat(@RequestBody Map<String, Object> request) {
@@ -193,18 +194,25 @@ public class DeepSeekController {
         String question = (String) request.get("question");
         /** 检索返回的最大结果数，默认 5 */
         int limit = request.containsKey("limit") ? (int) request.get("limit") : 5;
-        log.info("收到知识库请求: question={}, limit={}", StringUtils.truncate(question, 50), limit);
+        /** 对话历史（可选） */
+        List<Map<String, String>> history = parseHistory(request.get("history"));
+        log.info("收到知识库请求: question={}, limit={}, historySize={}",
+                StringUtils.truncate(question, 50), limit, history == null ? 0 : history.size());
 
-        String reply = generalRagService.ragChat(question, limit);
+        GeneralRagService.RagAnswer answer = generalRagService.ragChat(question, limit, history);
         Map<String, Object> result = new HashMap<>();
-        result.put("reply", reply);
+        result.put("reply", answer.reply());
+        result.put("sources", answer.sources());
+        if (answer.verification() != null) {
+            result.put("verification", answer.verification());
+        }
         return result;
     }
 
     /**
      * 通用知识库问答（流式）—— 搜索文档库，自动组装完整文档内容
-     * 请求体: {"question": "xxx", "limit": 5}
-     * 响应: SSE 格式，每行 {"reply":"x"}，结束行 {"done":true}
+     * 请求体: {"question": "xxx", "limit": 5, "history": [{"role": "user", "content": "..."}]}（history 可选，用于多轮指代消解）
+     * 响应: JSON lines，首行 {"sources": [...]}，随后每行 {"reply":"x"}，结束行 {"done":true}
      */
     @PostMapping("/knowledge/stream")
     public ResponseEntity<StreamingResponseBody> knowledgeChatStream(@RequestBody Map<String, Object> request) {
@@ -212,11 +220,16 @@ public class DeepSeekController {
         String question = (String) request.get("question");
         /** 检索返回的最大结果数，默认 5 */
         int limit = request.containsKey("limit") ? (int) request.get("limit") : 5;
-        log.info("收到知识库流式请求: question={}, limit={}", StringUtils.truncate(question, 50), limit);
+        /** 对话历史（可选） */
+        List<Map<String, String>> history = parseHistory(request.get("history"));
+        log.info("收到知识库流式请求: question={}, limit={}, historySize={}",
+                StringUtils.truncate(question, 50), limit, history == null ? 0 : history.size());
 
         StreamingResponseBody body = outputStream -> {
             try {
-                generalRagService.ragChatStream(question, limit, new ConsumerWriter(outputStream));
+                generalRagService.ragChatStream(question, limit, history,
+                        sources -> writeSources(sources, outputStream),
+                        new ConsumerWriter(outputStream));
                 writeDone(outputStream);
                 log.info("知识库流式响应完成");
             } catch (RuntimeException e) {
@@ -233,6 +246,20 @@ public class DeepSeekController {
                 .body(body);
     }
 
+    /** 解析可选的 history 字段（[{"role":"user","content":"..."}]），缺失或格式非法返回 null */
+    private List<Map<String, String>> parseHistory(Object raw) {
+        if (!(raw instanceof List<?> list)) return null;
+        List<Map<String, String>> history = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> msg) || !(msg.get("content") instanceof String content)) continue;
+            Map<String, String> entry = new HashMap<>();
+            entry.put("role", msg.get("role") instanceof String role ? role : "user");
+            entry.put("content", content);
+            history.add(entry);
+        }
+        return history;
+    }
+
     /** 将 SSE 数据逐字符写入 OutputStream（JSON lines 格式） */
     private void writeChunk(String chunk, java.io.OutputStream outputStream) {
         try {
@@ -243,6 +270,19 @@ public class DeepSeekController {
                 outputStream.write('\n');
                 outputStream.flush();
             }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** 写入引用来源行 {"sources":[...]}（先于回答字符流输出） */
+    private void writeSources(List<Map<String, Object>> sources, java.io.OutputStream outputStream) {
+        try {
+            Map<String, Object> data = new HashMap<>();
+            data.put("sources", sources);
+            outputStream.write(objectMapper.writeValueAsBytes(data));
+            outputStream.write('\n');
+            outputStream.flush();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

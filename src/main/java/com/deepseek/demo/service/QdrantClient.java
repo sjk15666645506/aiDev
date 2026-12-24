@@ -239,6 +239,34 @@ public class QdrantClient {
         log.info("已删除 {} 个异常点", pointIds.size());
     }
 
+    // ── Delete by file (filter) ──
+
+    /** 按文档路径删除该文档的所有分片点，避免重复入库或失败重试产生重复数据 */
+    public void deleteByFileId(String fileId) {
+        String url = qdrantUrl("/collections/" + docCollection + "/points/delete");
+
+        Map<String, Object> match = new HashMap<>();
+        match.put("key", "file_path");
+        Map<String, Object> value = new HashMap<>();
+        value.put("value", fileId);
+        match.put("match", value);
+        Map<String, Object> filter = new HashMap<>();
+        filter.put("must", Collections.singletonList(match));
+        Map<String, Object> body = new HashMap<>();
+        body.put("filter", filter);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
+        try {
+            restTemplate.postForEntity(url, entity, JsonNode.class);
+            log.info("已删除文档旧分片: fileId={}", StringUtils.truncate(fileId, 80));
+        } catch (Exception e) {
+            log.warn("删除文档旧分片失败(非致命): fileId={} — {}",
+                    StringUtils.truncate(fileId, 80), e.getMessage());
+        }
+    }
+
     // ── Upsert (HTTP — QdrantEmbeddingStore 不支持自定义 ID + payload) ──
 
     public void upsert(String id, float[] vector, String text, String fileId,

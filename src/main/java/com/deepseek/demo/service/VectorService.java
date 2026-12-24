@@ -6,6 +6,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -31,18 +33,23 @@ public class VectorService implements IVectorSearchService {
 
     private static final double VECTOR_WEIGHT = 0.6;
 
+    private static final Pattern KEYWORD_SEGMENT_PATTERN =
+            Pattern.compile("[a-zA-Z0-9_\\-+.]+|[\\u4e00-\\u9fff]+");
+
     static List<String> extractKeywords(String query) {
         if (query == null || query.isBlank()) return List.of();
         Set<String> keywords = new LinkedHashSet<>();
-        for (String term : query.split("[\\s,，。；;：:、？！!?（）()（）+＋\\-\\-\\-＝=．.\\/\\\\\"\"''【】\\[\\]{}「」【】…《》<>·]+")) {
-            term = term.strip();
-            if (term.isEmpty()) continue;
-            if (term.matches("[a-zA-Z0-9_\\-+.]+")) {
-                keywords.add(term.toLowerCase());
-            } else if (term.length() >= 2 && term.matches("[\\u4e00-\\u9fff]+")) {
-                keywords.add(term);
-            } else if (term.length() >= 2) {
-                keywords.add(term);
+        Matcher matcher = KEYWORD_SEGMENT_PATTERN.matcher(query);
+        while (matcher.find()) {
+            String segment = matcher.group();
+            boolean chinese = segment.charAt(0) >= '\u4e00' && segment.charAt(0) <= '\u9fff';
+            if (chinese) {
+                // 整句中文作为单个词几乎无法与文档字面匹配，改按二元组切分
+                for (int i = 0; i + 1 < segment.length(); i++) {
+                    keywords.add(segment.substring(i, i + 2));
+                }
+            } else {
+                keywords.add(segment.toLowerCase());
             }
         }
         return List.copyOf(keywords);
@@ -87,11 +94,6 @@ public class VectorService implements IVectorSearchService {
                     collection, question, limit * 3);
 
             List<Map<String, Object>> merged = rrfMerge(qdrantResults, meiliResults, limit);
-
-            if (!keywords.isEmpty()) {
-                merged.removeIf(r -> computeKeywordScore(
-                        (String) r.getOrDefault("text", ""), keywords) == 0);
-            }
 
             long elapsed = System.currentTimeMillis() - start;
             log.info("混合检索完成: Qdrant={}条, Meilisearch={}条, 合并后={}条, 耗时={}ms",
@@ -171,6 +173,11 @@ public class VectorService implements IVectorSearchService {
     public void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks) {
         float[] vector = embeddingClient.embed(text);
         qdrantClient.upsert(id, vector, text, fileId, chunkIndex, totalChunks);
+    }
+
+    @Override
+    public void deleteDoc(String fileId) {
+        qdrantClient.deleteByFileId(fileId);
     }
 
     // ═══════════════════════════════════════════

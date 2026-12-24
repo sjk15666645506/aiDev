@@ -9,6 +9,7 @@ public interface IVectorSearchService {
     List<Map<String, Object>> searchDocs(String question, int limit);
     List<Map<String, Object>> searchDocsWithFullContent(String question, int limit);
     void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks);
+    void deleteDoc(String fileId);
     String fetchCompleteDocContent(String fileId);
     int getQdrantPort();
 
@@ -16,14 +17,10 @@ public interface IVectorSearchService {
         if (contexts == null || contexts.isEmpty()) return contexts;
         if (maxChars <= 0) maxChars = MAX_CONTEXT_CHARS;
 
-        List<Map<String, Object>> sorted = new ArrayList<>(contexts);
-        sorted.sort((a, b) -> Double.compare(
-                ((Number) b.getOrDefault("score", 0.0)).doubleValue(),
-                ((Number) a.getOrDefault("score", 0.0)).doubleValue()));
-
+        // 保持传入顺序（RRF 序或精排序），按字符预算截断，不再按 score 重排
         List<Map<String, Object>> result = new ArrayList<>();
         int total = 0;
-        for (Map<String, Object> ctx : sorted) {
+        for (Map<String, Object> ctx : contexts) {
             String text = (String) ctx.get("text");
             int len = text != null ? text.length() : 0;
             if (result.isEmpty() || total + len <= maxChars) {

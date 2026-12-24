@@ -38,6 +38,16 @@ store:
       max-capacity: 500
       ttl-minutes: 5
 
+rag:
+  score-threshold: 0.01
+  rewrite:
+    enabled: true
+  rerank:
+    enabled: true
+    top-n: 10
+  verify:
+    enabled: true
+
 logging:
   level:
     com.deepseek.demo: DEBUG

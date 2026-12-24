@@ -1,0 +1,5 @@
+{"id": "arch-001", "question": "AIDev 后端用哪个端口暴露 HTTP 服务？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["8081"]}
+{"id": "arch-002", "question": "向量检索用的是哪个数据库？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["Qdrant"]}
+{"id": "arch-003", "question": "混合检索里的 RRF 是怎么融合两路结果的？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["RRF"]}
+{"id": "readme-001", "question": "项目运行依赖哪些本地服务？", "expected_files": ["README.md"], "expected_keywords": ["Qdrant", "Ollama", "Meilisearch", "Redis"]}
+{"id": "multi-001", "question": "它默认监听哪个端口？", "history": [{"role": "user", "content": "介绍一下 AIDev 后端的 Spring Boot 服务"}, {"role": "assistant", "content": "AIDev 后端是 Spring Boot 应用，负责聊天、RAG 与 Agent 能力。"}], "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["8081"]}

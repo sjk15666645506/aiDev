@@ -9,9 +9,20 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -73,5 +84,78 @@ class DeepSeekControllerTest {
                         .content("{\"system\":\"Be concise\",\"message\":\"Tell me about Java\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.reply").doesNotExist());
+    }
+
+    @Test
+    void knowledgeChat_ShouldReturnReplyAndSources() throws Exception {
+        when(generalRagService.ragChat("什么是 RAG", 5, null))
+                .thenReturn(new GeneralRagService.RagAnswer(
+                        "RAG 是检索增强生成", List.of(Map.of("index", 1, "file_name", "doc.md")), null));
+
+        mockMvc.perform(post("/api/chat/knowledge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"什么是 RAG\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value("RAG 是检索增强生成"))
+                .andExpect(jsonPath("$.sources[0].index").value(1))
+                .andExpect(jsonPath("$.sources[0].file_name").value("doc.md"))
+                .andExpect(jsonPath("$.verification").doesNotExist());
+    }
+
+    @Test
+    void knowledgeChat_ShouldIncludeVerificationWhenPresent() throws Exception {
+        when(generalRagService.ragChat("问题", 5, null))
+                .thenReturn(new GeneralRagService.RagAnswer("回答", List.of(),
+                        Map.of("faithfulness", "HIGH", "reason", "有依据")));
+
+        mockMvc.perform(post("/api/chat/knowledge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"问题\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verification.faithfulness").value("HIGH"))
+                .andExpect(jsonPath("$.verification.reason").value("有依据"));
+    }
+
+    @Test
+    void knowledgeChat_ShouldPassHistoryToService() throws Exception {
+        List<Map<String, String>> history = List.of(Map.of("role", "user", "content", "之前的问题"));
+        when(generalRagService.ragChat(eq("它怎么配置"), eq(5), eq(history)))
+                .thenReturn(new GeneralRagService.RagAnswer("回答", List.of(), null));
+
+        mockMvc.perform(post("/api/chat/knowledge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"它怎么配置\",\"history\":[{\"role\":\"user\",\"content\":\"之前的问题\"}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value("回答"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void knowledgeChatStream_ShouldEmitSourcesFirstThenReply() throws Exception {
+        List<Map<String, Object>> sources = List.of(Map.of("index", 1, "file_name", "doc.md"));
+        doAnswer(inv -> {
+            Consumer<List<Map<String, Object>>> onSources = inv.getArgument(3);
+            Consumer<String> onContent = inv.getArgument(4);
+            onSources.accept(sources);
+            onContent.accept("OK");
+            return null;
+        }).when(generalRagService).ragChatStream(eq("什么是 RAG"), eq(5), isNull(), any(), any());
+
+        MvcResult async = mockMvc.perform(post("/api/chat/knowledge/stream")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"什么是 RAG\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        MvcResult result = mockMvc.perform(asyncDispatch(async))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String[] lines = result.getResponse().getContentAsString().split("\n");
+        assertEquals(4, lines.length);
+        assertTrue(lines[0].contains("\"sources\""));
+        assertTrue(lines[0].contains("\"file_name\":\"doc.md\""));
+        assertEquals("{\"reply\":\"O\"}", lines[1]);
+        assertEquals("{\"reply\":\"K\"}", lines[2]);
+        assertEquals("{\"done\":true}", lines[3]);
     }
 }

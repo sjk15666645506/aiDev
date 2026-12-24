@@ -44,8 +44,8 @@ public class KnowledgeController {
     /**
      * 索引通用文档到文档库（aiknowledge_doc）—— 自动解析文本后按段落分块存储
      * 请求体: {"path": "/绝对路径/到/文档", "docId": "自定义ID（可选，默认使用文件路径）"}
-     * 支持格式: .docx .xlsx .xls .txt .md .csv .json .xml .yml .yaml .properties .html .css
-     * 排除: 图片 / PDF（文本提取不完整）/ PPT
+     * 支持格式: .docx .pdf .pptx .xlsx .xls .txt .md .csv .json .xml .yml .yaml .properties .html .css
+     * 排除: 图片（走 Python ingestion-pipeline/ingest.py）；扫描版 PDF 无文字层，提取结果为空
      * 分片策略: 按段落分割，每片包含完整段落（~1500字），overlap ~300字
      * 搜索时自动按上下文窗口（匹配 chunk 前后各2个）组装内容交给 AI
      */
@@ -70,6 +70,8 @@ public class KnowledgeController {
         List<String> chunks = chunkDocText(content);
         /** 自定义文档 ID，默认使用文件路径 */
         String docId = request.getOrDefault("docId", filePath);
+        // 先清理该文档旧分片，避免重复入库或失败重试留下重复数据
+        vectorService.deleteDoc(docId);
         for (int i = 0; i < chunks.size(); i++) {
             vectorService.upsertDoc(UUID.randomUUID().toString(), chunks.get(i), docId, i, chunks.size());
         }
@@ -96,6 +98,16 @@ public class KnowledgeController {
             String stripped = para.strip();
             if (stripped.isEmpty()) continue;
 
+            // 超长段落（大表格/代码块）按块大小硬切，否则 embedding 会超出模型上下文
+            if (stripped.length() > CHUNK_SIZE_DOCS) {
+                if (current.length() > 0) {
+                    chunks.add(current.toString().strip());
+                    current = new StringBuilder();
+                }
+                chunks.addAll(splitLongParagraph(stripped));
+                continue;
+            }
+
             String toAppend = stripped + "\n\n";
             // 如果当前块加上新段落超出上限，且当前块已有内容
             if (current.length() + toAppend.length() > CHUNK_SIZE_DOCS && current.length() > 0) {
@@ -112,6 +124,18 @@ public class KnowledgeController {
         }
 
         return chunks;
+    }
+
+    /** 将超长段落按「块大小 - 重叠」步长硬切，相邻片保留 overlap 字符 */
+    private List<String> splitLongParagraph(String paragraph) {
+        List<String> pieces = new ArrayList<>();
+        int step = CHUNK_SIZE_DOCS - CHUNK_OVERLAP_DOCS;
+        for (int start = 0; start < paragraph.length(); start += step) {
+            int end = Math.min(paragraph.length(), start + CHUNK_SIZE_DOCS);
+            pieces.add(paragraph.substring(start, end));
+            if (end == paragraph.length()) break;
+        }
+        return pieces;
     }
 
     /** 从文本末尾保留完整段落直至达到目标长度

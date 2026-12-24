@@ -18,3 +18,13 @@ meilisearch:
 
 server:
   port: 8081
+
+rag:
+  score-threshold: 0.01
+  rewrite:
+    enabled: true
+  rerank:
+    enabled: true
+    top-n: 10
+  verify:
+    enabled: true

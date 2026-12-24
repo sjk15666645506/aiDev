@@ -85,7 +85,7 @@
 │  ▼        ▼        ▼                                                  │
 │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                │
 │  │ VectorService│  │MeiliSearchSvc│  │  FileParser   │                │
-│  │ (Qdrant⑤向量) │  │(BM25⑨全文)   │  │(docx/xlsx)   │                │
+│  │ (Qdrant⑤向量) │  │(BM25⑨全文)   │  │(PDFBox/POI)   │                │
 │  └──────┬───────┘  └──────┬───────┘  └──────────────┘                │
 └─────────┼──────────────────┼──────────────────────────────────────────┘
           │                  │
@@ -132,8 +132,8 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   │   ├── ToolParam.java                 # @ToolParam 注解
 │   │   └── ActionType.java                # 枚举 READ / WRITE㉕
 │   ├── controller/
-│   │   ├── DeepSeekController.java        # 聊天 & 知识库 API
-│   │   ├── KnowledgeController.java       # 文档摄入 & 同步 API
+│   │   ├── DeepSeekController.java        # 聊天 & 知识库 API（含 history / sources / verification）
+│   │   ├── KnowledgeController.java       # 文档摄入（超长段落硬切 + 旧分片清理）& 同步 API
 │   │   ├── AgentController.java           # Agent㉒ 对话 & 确认 API
 │   │   └── GlobalExceptionHandler.java    # 全局异常处理（@RestControllerAdvice）
 │   ├── dto/
@@ -146,12 +146,15 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   │   ├── LangChain4jLlmService.java      # 唯一 LLM 实现（OpenAiChatModel 适配 DeepSeek API）
 │   │   ├── IVectorSearchService.java       # 向量检索接口（VectorService 实现）
 │   │   ├── IToolRegistry.java              # 工具注册接口（ToolRegistry 实现）
-│   │   ├── GeneralRagService.java         # 文档 RAG① 编排
-│   │   ├── VectorService.java             # 混合检索(RRF⑩) + 上下文扩展
-│   │   ├── QdrantClient.java              # Qdrant⑤ HTTP 通信
+│   │   ├── GeneralRagService.java         # 文档 RAG① 编排（改写→检索→精排→生成→忠实度校验）
+│   │   ├── QueryRewriteService.java       # 多轮指代消解：LLM 改写检索问题
+│   │   ├── RerankService.java             # LLM 精排（listwise 打分）
+│   │   ├── FaithfulnessService.java       # 回答忠实度校验（LLM-as-judge）
+│   │   ├── VectorService.java             # 混合检索(RRF⑩ + 中文 bigram 关键词) + 上下文扩展
+│   │   ├── QdrantClient.java              # Qdrant⑤ HTTP 通信（含按 file_path 删除分片）
 │   │   ├── EmbeddingClient.java           # Embedding③ + 缓存
 │   │   ├── MeiliSearchService.java        # Meilisearch⑧ 全文搜索
-│   │   ├── FileParser.java                # docx/xlsx 文件解析
+│   │   ├── FileParser.java                # docx/pdf/pptx/xlsx 文件解析（POI + PDFBox）
 │   │   ├── AgentService.java              # Agent㉒ 编排 + 确认回调
 │   │   ├── ReActEngine.java               # ReAct㉓ 循环核心 + autoMatchTool + 确认点创建
 │   │   ├── LlmContext.java                # ThreadLocal 传递 LLM 请求上下文
@@ -183,6 +186,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 ├── src/test/java/com/deepseek/demo/
 │   ├── controller/
 │   │   ├── DeepSeekControllerTest.java
+│   │   ├── KnowledgeControllerTest.java
 │   │   └── AgentControllerTest.java
 │   ├── dto/
 │   │   └── AgentResponseTest.java
@@ -190,9 +194,15 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   │   ├── AgentServiceTest.java
 │   │   ├── CapabilityGuardTest.java
 │   │   ├── DomainRouterTest.java
+│   │   ├── FaithfulnessServiceTest.java
+│   │   ├── FileParserTest.java
+│   │   ├── GeneralRagServiceTest.java
+│   │   ├── QueryRewriteServiceTest.java
+│   │   ├── RerankServiceTest.java
 │   │   ├── ToolRegistryTest.java
 │   │   ├── ToolRetrieverTest.java
-│   │   └── ToolVectorStoreTest.java
+│   │   ├── ToolVectorStoreTest.java
+│   │   └── VectorServiceTest.java
 │   └── store/
 │       ├── ConversationStoreTest.java
 │       └── ConfirmationStoreTest.java
@@ -201,7 +211,10 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   └── requirements.txt                   # Python 依赖
 ├── scripts/                               # 工具脚本
 │   ├── pywc.py                            # 简化版 wc 工具
-│   └── test_pywc.py                       # pywc 测试
+│   ├── test_pywc.py                       # pywc 测试
+│   └── rag_eval/                          # RAG 评测
+│       ├── eval_set.jsonl                 # 评测集（示例 5 条，含多轮用例）
+│       └── rag_eval.py                    # 评测脚本（Hit@k/MRR/关键词覆盖/忠实度）
 └── aiDev-vue/                             # Vue 3 前端应用
     ├── src/
     │   ├── api/index.ts                   # API 封装
@@ -226,18 +239,21 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 
 | 组件 | 职责 | 端口 | 技术栈 |
 |------|------|------|--------|
-| DeepSeekController | 聊天、RAG①、知识库搜索的 HTTP 入口 | 8081 | Spring Boot |
-| KnowledgeController | 文档摄入、Meilisearch⑧ 同步管理 | 8081 | Spring Boot |
+| DeepSeekController | 聊天、RAG①、知识库搜索的 HTTP 入口（支持 `history` / `sources` / `verification`） | 8081 | Spring Boot |
+| KnowledgeController | 文档摄入（超长段落硬切、写前清理旧分片）、Meilisearch⑧ 同步管理 | 8081 | Spring Boot |
 | AgentController | Agent㉒ 对话 & 确认回调 HTTP 入口 | 8081 | Spring Boot |
 | GlobalExceptionHandler | 全局异常 → JSON（@RestControllerAdvice） | — | Spring Boot |
 | TraceFilter | 全链路 traceId 注入（MDC + X-Trace-Id 响应头） | — | OncePerRequestFilter |
 | LangChain4jLlmService | DeepSeek V4 Flash 调用（非流式 + 流式 + Tool Calling） | — | LangChain4j 1.17.x |
-| GeneralRagService | RAG① 流程编排：检索 → 过滤 → 组装提示 → LLM② | — | — |
-| VectorService | 混合检索（RRF⑩ 合并）+ 上下文扩展 | 16333 | Qdrant + Meilisearch |
-| QdrantClient | Qdrant⑤ HTTP 通信 | 16333 | Qdrant REST API |
+| GeneralRagService | RAG① 流程编排：改写 → 检索 → 精排 → 过滤 → 组装提示 → LLM② → 忠实度校验 | — | — |
+| QueryRewriteService | 多轮指代消解：有 history 时将最新问题改写为独立检索问题 | — | DeepSeek API |
+| RerankService | 对 RRF⑩ 候选做 LLM listwise 精排并取前 limit 条 | — | DeepSeek API |
+| FaithfulnessService | 非流式回答忠实度校验（LLM-as-judge，HIGH/MEDIUM/LOW） | — | DeepSeek API |
+| VectorService | 混合检索（向量 + BM25⑨ + 中文 bigram 关键词 + RRF⑩ 合并）+ 上下文扩展 | 16333 | Qdrant + Meilisearch |
+| QdrantClient | Qdrant⑤ HTTP 通信（含按 file_path 删除分片） | 16333 | Qdrant REST API |
 | EmbeddingClient | Embedding③ + 5min 缓存 | 11434 | Ollama nomic-embed-text |
 | MeiliSearchService | Meilisearch⑧ BM25⑨ 全文检索 | 7700 | Meilisearch HTTP API |
-| FileParser | docx/xlsx 文件文本提取 | — | Apache POI |
+| FileParser | docx/pdf/pptx/xlsx 文件文本提取 | — | Apache POI + PDFBox |
 | ingest.py | 文件分块⑪、embedding③、双路写入 | — | Ollama⑫ Python SDK |
 | AgentService | ReAct㉓ 编排 + 确认回调㉕ | — | DeepSeek API㉔ |
 | ReActEngine | ReAct㉓ 循环 + autoMatchTool + 确认点创建 | — | DeepSeek API |
@@ -254,7 +270,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | 接口 | 实现类 | 核心方法数 |
 |------|--------|-----------|
 | `ILlmService` | `LangChain4jLlmService` | 5 |
-| `IVectorSearchService` | `VectorService` | 6 + 1 静态方法 |
+| `IVectorSearchService` | `VectorService` | 7 + 1 静态方法 |
 | `IToolRegistry` | `ToolRegistry` | 7 |
 | `IConversationStore` | `ConversationStore` | 12 |
 
@@ -274,7 +290,25 @@ LangChain4jLlmService
 - 模型：`deepseek-v4-flash`
 - 所有消费者（聊天、Agent、知识库问答）共用此单一 LLM 服务
 
-### 3.4 ~ 3.12 （Agent 引擎、向量检索、文档摄入等组件保持不变，详见原文档）
+### 3.4 RAG 增强链路
+
+```
+问题（+ history）
+  └─ QueryRewriteService   有 history 时 LLM 改写为独立检索问题（rag.rewrite.enabled，失败/为空降级原问题）
+       └─ VectorService      向量(Qdrant) + 关键词(bigram 加权) + BM25(Meilisearch) → RRF(k=60) → 上下文扩展
+            └─ RerankService LLM listwise 对前 top-n 候选打分并取前 limit（rag.rerank.enabled，失败降级原 RRF 序）
+                 └─ GeneralRagService 阈值过滤(rag.score-threshold) → 字符预算截断（保持精排序）→ 编号提示词 [n] 来源: xxx
+                      └─ LLM 生成回答（引用 [n]）
+                           ├─ sources              [{"index","file_name","file_path","chunk_index","score"}]（流式首行输出）
+                           └─ FaithfulnessService  非流式追加 LLM 校验（rag.verify.enabled，失败/关闭不返回）
+```
+
+- 中文关键词按二元组切分（整句中文无法与文档字面匹配）；合并后不再按"关键词命中为 0"硬删语义结果
+- 上下文截断保持传入顺序（RRF 序或精排序），不再按原始 score 重排
+- 流式接口 `/api/chat/knowledge/stream` 具备改写与精排，不做忠实度校验
+- Java 摄入分块：按空行分段，单段落超 1500 字符硬切（步长 1200，overlap 300），写入前按 `file_path` 删除旧分片
+
+### 3.5 ~ 3.12 （Agent 引擎、金融数据等其余组件详见原文档）
 
 ---
 
@@ -286,10 +320,10 @@ LangChain4jLlmService
 | POST | `/api/chat/system` | 带系统提示词对话 |
 | POST | `/api/chat/stream` | 流式对话 SSE⑯ |
 | POST | `/api/chat/stream/system` | 流式对话 SSE（带系统提示词） |
-| POST | `/api/chat/knowledge` | 文档知识库问答（非流式） |
-| POST | `/api/chat/knowledge/stream` | 文档知识库问答（流式） |
+| POST | `/api/chat/knowledge` | 文档知识库问答（非流式）；入参可选 `history`，响应含 `sources`、`verification` |
+| POST | `/api/chat/knowledge/stream` | 文档知识库问答（流式 SSE⑯）；首行 `{"sources":[...]}`，随后 `{"reply":"x"}`，末行 `{"done":true}` |
 | POST | `/api/chat/knowledge/search` | 纯检索（不经 LLM②） |
-| POST | `/api/knowledge/ingest/doc` | 文档摄入 |
+| POST | `/api/knowledge/ingest/doc` | 文档摄入（docx/pdf/pptx/xlsx 等；先删同文档旧分片再写入） |
 | POST | `/api/knowledge/sync/meilisearch` | Qdrant⑤ → Meilisearch⑧ 全量同步 |
 | POST | `/api/agent/chat` | Agent㉒ 对话入口 |
 | POST | `/api/agent/confirm` | Agent 确认回调㉕ |
@@ -311,6 +345,7 @@ deepseek:
 qdrant:
   host: localhost
   port: 16333
+  grpc-port: 16334
   doc-collection: aiknowledge-doc
 
 ollama:
@@ -323,16 +358,27 @@ meilisearch:
   port: 7700
 
 spring:
-  redis:
-    host: localhost
-    port: 6379
-    timeout: 2000
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2000
 
 server:
   port: 8081
 
+rag:
+  score-threshold: 0.01
+  rewrite:
+    enabled: true
+  rerank:
+    enabled: true
+    top-n: 10
+  verify:
+    enabled: true
+
 tool:
-  whitelist: ${TOOL_WHITELIST:send_notification,update_task_status,feishu_send_message}
+  whitelist: ${TOOL_WHITELIST:}
 
 store:
   conversation:
@@ -351,14 +397,14 @@ store:
 
 | 组件 | 版本 | 启动方式 |
 |------|------|----------|
-| Qdrant⑤ | v1.18.0 | Docker (`qdrant/qdrant:v1.18.0`) |
+| Qdrant⑤ | v1.21.0 | Docker（`qdrant/qdrant`，端口 16333→6333 / 16334→6334，数据卷 `qdrant_data`） |
 | Meilisearch⑧ | 1.43.0 | Homebrew (`brew services start meilisearch`) |
-| Redis㉑ | 7.x | Homebrew (`brew services start redis`) |
+| Redis㉑ | 8.4.2 | Docker 容器 `aidev-redis`（`Dockerfile.redis`：`docker build -t aidev-redis -f Dockerfile.redis .`） |
 | Ollama⑫ | 0.23.2 | `brew services start ollama`（仅 nomic-embed-text） |
 | nomic-embed-text⑬ | 137M | `ollama pull nomic-embed-text` |
-| Java | 11 | Maven 管理 |
-| Python | 3.11 | Homebrew |
-| Node.js | 20+ | Homebrew（前端构建） |
+| Java | 21 | Maven 管理（`maven.compiler.release=21`） |
+| Python | 3.14 | `.venv`（`pip install -r ingestion-pipeline/requirements.txt`） |
+| Node.js | 22 | Homebrew（前端构建） |
 
 ---
 
@@ -370,7 +416,11 @@ store:
 | 全文搜索引擎 | Meilisearch⑧ | 比 ES 轻量，BM25⑨ 算法 |
 | Embedding③ | Ollama⑫ 本地 nomic-embed-text⑬ | 无 API 费用，768 维 |
 | LLM② | DeepSeek V4 Flash（云端 API） | 唯一 LLM，性价比高，1M context window⑮ |
-| 检索策略 | 向量④ + BM25⑨ 双路 + RRF⑩ 合并(k=60) | 语义+关键词互补 |
+| 检索策略 | 向量④ + BM25⑨ 双路 + RRF⑩ 合并(k=60) + LLM 精排 | 语义+关键词互补，精排提升 Top 相关性 |
+| 多轮指代消解 | LLM 改写检索问题（请求体可选 `history`） | 追问"它如何…"能检索到正确文档，无状态免会话存储 |
+| 引用溯源 | 响应返回 `sources` + 提示词 `[编号]` 引用 | 回答可审计、可定位来源 |
+| 忠实度校验 | 非流式追加 LLM-as-judge（HIGH/MEDIUM/LOW） | 暴露无依据回答风险；流式不做以保首字延迟 |
+| RAG 评测 | `scripts/rag_eval`：eval_set + 评测脚本 | 量化 Hit@k/MRR/关键词覆盖/忠实度，用于改造前后对比 |
 | **Agent㉒ 模式** | **ReAct㉓ 循环 + HITL㉕ 双重确认** | **自动规划 + 人工兜底** |
 | **路由架构** | **三层路由：DomainRouter → ToolRetriever → CapabilityGuard** | **逐层过滤工具空间** |
 | **LLM 调用框架** | **LangChain4j 1.17.x OpenAiChatModel** | **原生 tool calling、streaming** |
@@ -387,3 +437,8 @@ store:
 | Redis 连接断开 | ConversationStore / ConfirmationStore 自动切换 LocalCache |
 | DeepSeek API 网络错误 | RestTemplate⑰ 5s 连接超时，重试 1 次 |
 | DeepSeek API 限流 (429) | 等待 2s 后重试，最多 2 次 |
+| Query 改写失败/为空 | 降级使用原问题 |
+| Rerank 解析失败/异常 | 降级保留原 RRF⑩ 顺序 |
+| 忠实度校验失败/关闭 | 不返回 `verification`，不阻断主流程 |
+| Qdrant⑤ 旧分片删除失败 | 记录 warn 后继续写入（非致命） |
+| 单段落超出 embedding 上下文 | Java 摄入按 1500 字符硬切（步长 1200，overlap 300） |

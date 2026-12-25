@@ -18,7 +18,7 @@ public class FaithfulnessService {
 
     private static final Logger log = LoggerFactory.getLogger(FaithfulnessService.class);
 
-    private static final int MAX_CONTEXT_CHARS = 6000;
+    private static final int MAX_CONTEXT_CHARS = IVectorSearchService.MAX_CONTEXT_CHARS;
     private static final Set<String> LEVELS = Set.of("HIGH", "MEDIUM", "LOW");
     private static final String SYSTEM_PROMPT =
             "你是答案忠实度校验器。判断待校验回答是否由参考内容支撑，只输出 JSON："

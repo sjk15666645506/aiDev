@@ -1,121 +1,86 @@
 package com.deepseek.demo.service;
 
+import com.deepseek.demo.store.KnowledgeStore;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
+import java.nio.file.Path;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class VectorServiceTest {
+    @TempDir Path directory;
+    QdrantClient qdrant;
+    EmbeddingClient embedding;
+    MeiliSearchService meili;
+    VectorService service;
 
-    @Mock
-    private QdrantClient qdrantClient;
-    @Mock
-    private EmbeddingClient embeddingClient;
-    @Mock
-    private MeiliSearchService meiliSearchService;
-
-    private VectorService vectorService;
-
-    @BeforeEach
-    void setUp() {
-        vectorService = new VectorService(qdrantClient, embeddingClient, meiliSearchService);
+    @BeforeEach void setup() throws Exception {
+        qdrant = Mockito.mock(QdrantClient.class);
+        embedding = Mockito.mock(EmbeddingClient.class);
+        meili = Mockito.mock(MeiliSearchService.class);
+        service = new VectorService(qdrant, embedding, meili, new KnowledgeStore(new ObjectMapper(), directory.toString()));
+        when(qdrant.getDocCollection()).thenReturn("docs");
     }
+    Map<String, Object> hit(String id) { return new HashMap<>(Map.of("id", id, "text", "正文", "file_path", "a", "chunk_index", 1, "score", 0.9)); }
 
-    @Test
-    void shouldSplitChineseIntoBigramsAndKeepWords() {
-        assertEquals(List.of("怎么", "么配", "配置", "redis", "连接"),
-                VectorService.extractKeywords("怎么配置Redis连接？"));
-    }
-
-    @Test
-    void shouldIgnoreSingleChineseCharAndBlankQuery() {
+    @Test void splitsChineseKeywords() {
+        assertEquals(List.of("怎么", "么配", "配置", "redis", "连接"), VectorService.extractKeywords("怎么配置Redis连接？"));
         assertTrue(VectorService.extractKeywords("的").isEmpty());
-        assertTrue(VectorService.extractKeywords("  ").isEmpty());
+    }
+    @Test void embeddingFailureStillUsesFullText() {
+        when(embedding.embed(anyString())).thenThrow(new IllegalStateException("offline"));
+        when(meili.search(eq("docs"), anyString(), anyInt(), isNull())).thenReturn(new ArrayList<>(List.of(hit("text"))));
+        var result = service.searchDocsWithFullContent("问题", 5);
+        assertEquals("DEGRADED", result.status());
+        assertEquals(1, result.results().size());
+        verify(qdrant, never()).search(anyString(), any(), anyInt(), any(), anyMap());
     }
 
-    @Test
-    void shouldKeepSemanticResultWithoutLiteralKeywordMatch() {
-        when(embeddingClient.embed(anyString())).thenReturn(new float[]{1f, 0f});
-        Map<String, Object> hit = new HashMap<>();
-        hit.put("id", "p1");
-        hit.put("text", "Qdrant 连接失败时检查容器状态");
-        hit.put("score", 0.9);
-        when(qdrantClient.search(eq("aiknowledge-doc"), any(float[].class), eq(3), isNull()))
-                .thenAnswer(inv -> new ArrayList<>(List.of(new HashMap<>(hit))));
-        when(meiliSearchService.search("aiknowledge-doc", "向量库挂了怎么办", 3))
-                .thenReturn(Collections.emptyList());
-
-        List<Map<String, Object>> merged = vectorService.searchHybrid(
-                "向量库挂了怎么办", 1, "aiknowledge-doc", null);
-
-        assertEquals(1, merged.size());
-        assertEquals("p1", merged.get(0).get("id"));
+    @Test void qdrantFailureStillUsesFullText() {
+        when(embedding.embed(anyString())).thenReturn(new float[]{1});
+        when(qdrant.search(anyString(), any(), anyInt(), isNull(), anyMap())).thenThrow(new IllegalStateException());
+        when(meili.search(anyString(), anyString(), anyInt(), isNull())).thenReturn(new ArrayList<>(List.of(hit("text"))));
+        assertEquals("DEGRADED", service.searchDocsWithFullContent("问题", 5).status());
     }
-
-    @Test
-    void shouldDelegateDeleteDocToQdrant() {
-        vectorService.deleteDoc("doc-1");
-
-        verify(qdrantClient).deleteByFileId("doc-1");
+    @Test void textFailureStillUsesVectors() {
+        when(embedding.embed(anyString())).thenReturn(new float[]{1});
+        when(qdrant.search(anyString(), any(), anyInt(), isNull(), anyMap())).thenReturn(new ArrayList<>(List.of(hit("vector"))));
+        when(meili.search(anyString(), anyString(), anyInt(), isNull())).thenThrow(new IllegalStateException());
+        assertEquals("vector", service.searchDocsWithFullContent("问题", 5).results().get(0).get("id"));
     }
-
-    @Test
-    void shouldMergeSameChunkFromBothPathwaysByFilePathAndChunkIndex() {
-        when(embeddingClient.embed(anyString())).thenReturn(new float[]{1f, 0f});
-        Map<String, Object> q = new HashMap<>();
-        q.put("id", "uuid-1");
-        q.put("file_path", "/docs/a.md");
-        q.put("chunk_index", 0);
-        q.put("text", "分片内容");
-        q.put("score", 0.9);
-        Map<String, Object> m = new HashMap<>();
-        m.put("id", "md5-1");
-        m.put("file_path", "/docs/a.md");
-        m.put("chunk_index", 0);
-        m.put("text", "分片内容");
-        when(qdrantClient.search(eq("aiknowledge-doc"), any(float[].class), eq(15), isNull()))
-                .thenReturn(new ArrayList<>(List.of(q)));
-        when(meiliSearchService.search("aiknowledge-doc", "问题", 15))
-                .thenReturn(new ArrayList<>(List.of(m)));
-
-        List<Map<String, Object>> merged = vectorService.searchHybrid("问题", 5, "aiknowledge-doc", null);
-
-        assertEquals(1, merged.size());
-        assertEquals("uuid-1", merged.get(0).get("id"));
-        double score = ((Number) merged.get(0).get("score")).doubleValue();
-        assertTrue(score > 1.0 / 61 + 1.0 / 62, "两路应合并计分: " + score);
+    @Test void allFailuresAreNotEmptyResults() {
+        when(embedding.embed(anyString())).thenThrow(new IllegalStateException());
+        when(meili.search(anyString(), anyString(), anyInt(), isNull())).thenThrow(new IllegalStateException());
+        assertEquals("UNAVAILABLE", service.searchDocsWithFullContent("问题", 5).status());
     }
-
-    @Test
-    void shouldKeepMatchedTextBeforeContextExpansion() {
-        when(embeddingClient.embed(anyString())).thenReturn(new float[]{1f, 0f});
-        when(qdrantClient.getDocCollection()).thenReturn("aiknowledge-doc");
-        Map<String, Object> q = new HashMap<>();
-        q.put("id", "uuid-1");
-        q.put("file_path", "/docs/a.md");
-        q.put("file_name", "a.md");
-        q.put("chunk_index", 1);
-        q.put("text", "命中分片原文");
-        q.put("score", 0.9);
-        when(qdrantClient.search(eq("aiknowledge-doc"), any(float[].class), eq(30), isNull()))
-                .thenReturn(new ArrayList<>(List.of(q)));
-        when(meiliSearchService.search("aiknowledge-doc", "问题", 30))
-                .thenReturn(Collections.emptyList());
-        when(qdrantClient.scrollWithRange("aiknowledge-doc", "/docs/a.md", 0, 3))
-                .thenReturn("扩展后的上下文");
-
-        List<Map<String, Object>> results = vectorService.searchDocsWithFullContent("问题", 5);
-
-        assertEquals(1, results.size());
-        assertEquals("扩展后的上下文", results.get(0).get("text"));
-        assertEquals("命中分片原文", results.get(0).get("matched_text"));
+    @Test void successfulEmptySearchIsEmpty() {
+        when(embedding.embed(anyString())).thenReturn(new float[]{1});
+        assertEquals("EMPTY", service.searchDocsWithFullContent("问题", 5).status());
+    }
+    @Test void bothPathwaysMergeSameChunkAndPreserveMatchedText() {
+        when(embedding.embed(anyString())).thenReturn(new float[]{1});
+        when(qdrant.search(anyString(), any(), anyInt(), isNull(), anyMap())).thenReturn(new ArrayList<>(List.of(hit("vector"))));
+        when(meili.search(anyString(), anyString(), anyInt(), isNull())).thenReturn(new ArrayList<>(List.of(hit("text"))));
+        when(qdrant.scrollWithRange(eq("docs"), eq("a"), eq(0), eq(3), anyMap())).thenReturn("扩展上下文");
+        var result = service.searchDocsWithFullContent("问题", 5);
+        assertEquals(1, result.results().size());
+        assertEquals("正文", result.results().get(0).get("matched_text"));
+        assertEquals("扩展上下文", result.results().get(0).get("text"));
+        assertTrue(((Number) result.results().get(0).get("score")).doubleValue() > .03);
+    }
+    @Test void contextExpansionFailureRetainsOriginal() {
+        when(embedding.embed(anyString())).thenReturn(new float[]{1});
+        when(qdrant.search(anyString(), any(), anyInt(), isNull(), anyMap())).thenReturn(new ArrayList<>(List.of(hit("vector"))));
+        when(qdrant.scrollWithRange(anyString(), anyString(), anyInt(), anyInt(), anyMap())).thenThrow(new IllegalStateException());
+        var result = service.searchDocsWithFullContent("问题", 5);
+        assertEquals("正文", result.results().get(0).get("text"));
+        assertEquals("DEGRADED", result.status());
     }
 }

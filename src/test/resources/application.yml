@@ -18,6 +18,9 @@ meilisearch:
   host: localhost
   port: 7700
 
+knowledge:
+  storage-dir: ${java.io.tmpdir}/aidev-test-${random.uuid}
+
 server:
   port: 8081
 

@@ -1,5 +1,6 @@
 package com.deepseek.demo.service;
 
+import com.deepseek.demo.store.KnowledgeStore;
 import com.deepseek.demo.util.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,29 +13,21 @@ import java.util.stream.Collectors;
 
 @Service
 public class VectorService implements IVectorSearchService {
-
     private static final Logger log = LoggerFactory.getLogger(VectorService.class);
-
+    private static final double VECTOR_WEIGHT = 0.6;
+    private static final Pattern KEYWORD_SEGMENT_PATTERN = Pattern.compile("[a-zA-Z0-9_\\-+.]+|[\\u4e00-\\u9fff]+");
     private final QdrantClient qdrantClient;
     private final EmbeddingClient embeddingClient;
     private final MeiliSearchService meiliSearchService;
+    private final KnowledgeStore store;
 
-    public VectorService(QdrantClient qdrantClient,
-                         EmbeddingClient embeddingClient,
-                         MeiliSearchService meiliSearchService) {
+    public VectorService(QdrantClient qdrantClient, EmbeddingClient embeddingClient,
+                         MeiliSearchService meiliSearchService, KnowledgeStore store) {
         this.qdrantClient = qdrantClient;
         this.embeddingClient = embeddingClient;
         this.meiliSearchService = meiliSearchService;
+        this.store = store;
     }
-
-    // ═══════════════════════════════════════════
-    //  Hybrid Search
-    // ═══════════════════════════════════════════
-
-    private static final double VECTOR_WEIGHT = 0.6;
-
-    private static final Pattern KEYWORD_SEGMENT_PATTERN =
-            Pattern.compile("[a-zA-Z0-9_\\-+.]+|[\\u4e00-\\u9fff]+");
 
     static List<String> extractKeywords(String query) {
         if (query == null || query.isBlank()) return List.of();
@@ -44,238 +37,117 @@ public class VectorService implements IVectorSearchService {
             String segment = matcher.group();
             boolean chinese = segment.charAt(0) >= '\u4e00' && segment.charAt(0) <= '\u9fff';
             if (chinese) {
-                // 整句中文作为单个词几乎无法与文档字面匹配，改按二元组切分
-                for (int i = 0; i + 1 < segment.length(); i++) {
-                    keywords.add(segment.substring(i, i + 2));
-                }
-            } else {
-                keywords.add(segment.toLowerCase());
-            }
+                for (int i = 0; i + 1 < segment.length(); i++) keywords.add(segment.substring(i, i + 2));
+            } else keywords.add(segment.toLowerCase(Locale.ROOT));
         }
         return List.copyOf(keywords);
     }
 
     private static double computeKeywordScore(String text, List<String> keywords) {
         if (keywords.isEmpty() || text == null || text.isBlank()) return 0;
-        String lowerText = text.toLowerCase();
+        String lowerText = text.toLowerCase(Locale.ROOT);
         int matches = 0;
-        for (String kw : keywords) {
-            if (lowerText.contains(kw)) matches++;
-        }
+        for (String kw : keywords) if (lowerText.contains(kw)) matches++;
         return (double) matches / keywords.size();
     }
 
-    public List<Map<String, Object>> searchHybrid(String question, int limit,
-                                                   String collection, String vectorName) {
-        log.info("混合检索: collection={}, question={}",
-                collection, StringUtils.truncate(question, 50));
-
-        try {
-            long start = System.currentTimeMillis();
-
-            float[] vector = embeddingClient.embed(question);
-            List<Map<String, Object>> qdrantResults = qdrantClient.search(
-                    collection, vector, limit * 3, vectorName);
-
-            List<String> keywords = extractKeywords(question);
-            if (!keywords.isEmpty()) {
-                for (Map<String, Object> cand : qdrantResults) {
-                    String text = (String) cand.getOrDefault("text", "");
-                    double kwScore = computeKeywordScore(text, keywords);
-                    double vecScore = ((Number) cand.getOrDefault("score", 0.0)).doubleValue();
-                    cand.put("hybrid_score", VECTOR_WEIGHT * vecScore + (1 - VECTOR_WEIGHT) * kwScore);
+    public SearchResultDTO searchHybrid(String question, int limit, String collection, String vectorName) {
+        synchronized (store) {
+            List<Map<String, Object>> vectorHits = List.of();
+            List<Map<String, Object>> textHits = List.of();
+            List<String> warnings = new ArrayList<>();
+            try {
+                vectorHits = qdrantClient.search(collection, embeddingClient.embed(question), limit * 3, vectorName, store.vectorFilter());
+                List<String> keywords = extractKeywords(question);
+                for (Map<String, Object> hit : vectorHits) {
+                    double vectorScore = ((Number) hit.getOrDefault("score", 0.0)).doubleValue();
+                    hit.put("hybrid_score", VECTOR_WEIGHT * vectorScore + (1 - VECTOR_WEIGHT)
+                            * computeKeywordScore((String) hit.get("text"), keywords));
                 }
-                qdrantResults.sort((a, b) -> Double.compare(
-                        ((Number) b.getOrDefault("hybrid_score", 0.0)).doubleValue(),
-                        ((Number) a.getOrDefault("hybrid_score", 0.0)).doubleValue()));
+                vectorHits.sort(Comparator.comparingDouble(h -> -((Number) h.get("hybrid_score")).doubleValue()));
+            } catch (Exception e) {
+                log.warn("向量检索失败: question={}", StringUtils.truncate(question, 50), e);
+                warnings.add("向量检索不可用");
             }
-
-            List<Map<String, Object>> meiliResults = meiliSearchService.search(
-                    collection, question, limit * 3);
-
-            List<Map<String, Object>> merged = rrfMerge(qdrantResults, meiliResults, limit);
-
-            long elapsed = System.currentTimeMillis() - start;
-            log.info("混合检索完成: Qdrant={}条, Meilisearch={}条, 合并后={}条, 耗时={}ms",
-                    qdrantResults.size(), meiliResults.size(), merged.size(), elapsed);
-            return merged;
-        } catch (Exception e) {
-            log.error("混合检索失败: {} — {}", StringUtils.truncate(question, 50), e.getMessage());
-            return Collections.emptyList();
-        }
-    }
-
-    private List<Map<String, Object>> rrfMerge(List<Map<String, Object>> qdrantResults,
-                                                List<Map<String, Object>> meiliResults,
-                                                int limit) {
-        int k = 60;
-        Map<String, Double> rrfMap = new LinkedHashMap<>();
-        addRrfScores(rrfMap, qdrantResults, k);
-        addRrfScores(rrfMap, meiliResults, k);
-
-        List<String> sortedKeys = rrfMap.entrySet().stream()
-                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
-                .limit(limit)
-                .map(Map.Entry::getKey)
-                .collect(Collectors.toList());
-
-        Map<String, Map<String, Object>> allDocs = new LinkedHashMap<>();
-        for (Map<String, Object> doc : qdrantResults) {
-            String key = fusionKey(doc);
-            if (key != null) allDocs.put(key, doc);
-        }
-        for (Map<String, Object> doc : meiliResults) {
-            String key = fusionKey(doc);
-            if (key != null) allDocs.putIfAbsent(key, doc);
-        }
-
-        List<Map<String, Object>> merged = new ArrayList<>();
-        for (String key : sortedKeys) {
-            Map<String, Object> doc = allDocs.get(key);
-            doc.put("score", rrfMap.get(key));
-            merged.add(doc);
-        }
-        return merged;
-    }
-
-    private void addRrfScores(Map<String, Double> rrfMap, List<Map<String, Object>> docs, int k) {
-        for (int i = 0; i < docs.size(); i++) {
-            String key = fusionKey(docs.get(i));
-            if (key != null) rrfMap.merge(key, 1.0 / (k + i), Double::sum);
-        }
-    }
-
-    /** 两路同一分片的 id 可能不同（Qdrant uuid vs Meilisearch md5），按文件路径+分片号统一融合键 */
-    private static String fusionKey(Map<String, Object> doc) {
-        Object filePath = doc.get("file_path");
-        Object chunkIndex = doc.get("chunk_index");
-        if (filePath != null && !filePath.toString().isEmpty() && chunkIndex != null) {
-            return filePath + "#" + chunkIndex;
-        }
-        Object id = doc.get("id");
-        return id == null ? null : id.toString();
-    }
-
-    // ═══════════════════════════════════════════
-    //  Doc Search
-    // ═══════════════════════════════════════════
-
-    public List<Map<String, Object>> searchDocs(String question, int limit) {
-        log.info("搜索文档库: collection={}, question={}, limit={}",
-                qdrantClient.getDocCollection(), StringUtils.truncate(question, 50), limit);
-        try {
-            float[] vector = embeddingClient.embed(question);
-            List<Map<String, Object>> results = qdrantClient.search(
-                    qdrantClient.getDocCollection(), vector, limit, qdrantClient.getDocVectorName());
-            log.info("文档搜索完成: 结果数={}", results.size());
-            return results;
-        } catch (Exception e) {
-            log.error("文档库搜索失败: {} — {}",
-                    StringUtils.truncate(question, 50), e.getMessage());
-            return Collections.emptyList();
-        }
-    }
-
-    // ═══════════════════════════════════════════
-    //  Upsert
-    // ═══════════════════════════════════════════
-
-    public void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks, String location) {
-        float[] vector = embeddingClient.embed(text);
-        qdrantClient.upsert(id, vector, text, fileId, chunkIndex, totalChunks, location);
-    }
-
-    @Override
-    public void deleteDoc(String fileId) {
-        qdrantClient.deleteByFileId(fileId);
-    }
-
-    @Override
-    public List<String> listDocChunkIds(String fileId) {
-        return qdrantClient.scrollIdsByFileId(fileId);
-    }
-
-    @Override
-    public List<Map<String, Object>> listDocuments() {
-        List<Map<String, Object>> points = qdrantClient.scrollAllDocPayloads();
-        Map<String, Map<String, Object>> grouped = new LinkedHashMap<>();
-        for (Map<String, Object> point : points) {
-            String filePath = (String) point.getOrDefault("file_path", "");
-            if (filePath.isEmpty()) continue;
-            Map<String, Object> doc = grouped.computeIfAbsent(filePath, key -> {
-                String fileName = (String) point.getOrDefault("file_name", "");
-                Map<String, Object> item = new HashMap<>();
-                item.put("filePath", key);
-                item.put("fileName", fileName.isEmpty() ? key : fileName);
-                item.put("chunks", 0);
-                return item;
-            });
-            doc.put("chunks", (Integer) doc.get("chunks") + 1);
-        }
-        return new ArrayList<>(grouped.values());
-    }
-
-    // ═══════════════════════════════════════════
-    //  Full Content / Scroll
-    // ═══════════════════════════════════════════
-
-    public String fetchCompleteDocContent(String fileId) {
-        return qdrantClient.scrollAndAssemble(qdrantClient.getDocCollection(), fileId);
-    }
-
-    public List<Map<String, Object>> searchDocsWithFullContent(String question, int limit) {
-        List<Map<String, Object>> results = searchHybrid(
-                question, limit * 2, qdrantClient.getDocCollection(), qdrantClient.getDocVectorName());
-        if (results.isEmpty()) return results;
-
-        try {
-            Map<String, int[]> fileRanges = new LinkedHashMap<>();
-            for (Map<String, Object> r : results) {
-                String fp = (String) r.get("file_path");
-                int chunkIdx = r.containsKey("chunk_index")
-                        ? ((Number) r.get("chunk_index")).intValue() : 0;
-                if (fp != null) {
-                    fileRanges.compute(fp, (k, existing) -> {
-                        if (existing == null) return new int[]{chunkIdx, chunkIdx};
-                        existing[0] = Math.min(existing[0], chunkIdx);
-                        existing[1] = Math.max(existing[1], chunkIdx);
-                        return existing;
-                    });
-                }
+            try {
+                textHits = meiliSearchService.search(collection, question, limit * 3, store.meiliFilter());
+            } catch (Exception e) {
+                log.warn("全文检索失败: question={}", StringUtils.truncate(question, 50), e);
+                warnings.add("全文检索不可用");
             }
-
-            int window = 2;
-            Map<String, String> contextMap = new HashMap<>();
-            for (Map.Entry<String, int[]> entry : fileRanges.entrySet()) {
-                String fp = entry.getKey();
-                int minIdx = entry.getValue()[0];
-                int maxIdx = entry.getValue()[1];
-                String context = qdrantClient.scrollWithRange(
-                        qdrantClient.getDocCollection(), fp,
-                        Math.max(0, minIdx - window), maxIdx + window);
-                if (context != null) contextMap.put(fp, context);
-            }
-
-            for (Map<String, Object> r : results) {
-                // 保留命中分片原文供精排使用，text 再替换为扩展上下文
-                r.put("matched_text", r.get("text"));
-                String fp = (String) r.get("file_path");
-                if (fp != null && contextMap.containsKey(fp)) {
-                    r.put("text", contextMap.get(fp));
-                }
-            }
-        } catch (Exception e) {
-            log.warn("上下文扩展失败，返回原始搜索结果: {}", e.getMessage());
+            List<Map<String, Object>> results = this.rrfMerge(vectorHits, textHits, limit);
+            String status = "OK";
+            if (warnings.size() == 2) status = "UNAVAILABLE";
+            else if (!warnings.isEmpty()) status = "DEGRADED";
+            else if (results.isEmpty()) status = "EMPTY";
+            log.info("混合检索完成: status={}, count={}, question={}", status, results.size(), StringUtils.truncate(question, 50));
+            return new SearchResultDTO(results, status, warnings);
         }
+    }
 
+    private List<Map<String, Object>> rrfMerge(List<Map<String, Object>> vectorHits, List<Map<String, Object>> textHits, int limit) {
+        Map<String, Double> scores = new LinkedHashMap<>();
+        this.addRrfScores(scores, vectorHits);
+        this.addRrfScores(scores, textHits);
+        Map<String, Map<String, Object>> docs = new LinkedHashMap<>();
+        for (Map<String, Object> hit : vectorHits) {
+            String key = fusionKey(hit);
+            if (key != null) docs.put(key, hit);
+        }
+        for (Map<String, Object> hit : textHits) {
+            String key = fusionKey(hit);
+            if (key != null) docs.putIfAbsent(key, hit);
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (String key : scores.entrySet().stream().sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                .limit(limit).map(Map.Entry::getKey).collect(Collectors.toList())) {
+            Map<String, Object> hit = new HashMap<>(docs.get(key));
+            hit.put("score", scores.get(key));
+            results.add(hit);
+        }
         return results;
     }
 
-    // ═══════════════════════════════════════════
-    //  Misc
-    // ═══════════════════════════════════════════
+    private void addRrfScores(Map<String, Double> scores, List<Map<String, Object>> hits) {
+        for (int i = 0; i < hits.size(); i++) {
+            String key = fusionKey(hits.get(i));
+            if (key != null) scores.merge(key, 1.0 / (60 + i), Double::sum);
+        }
+    }
 
-    public int getQdrantPort() {
-        return qdrantClient.getQdrantPort();
+    private static String fusionKey(Map<String, Object> hit) {
+        Object file = hit.get("file_path");
+        Object index = hit.get("chunk_index");
+        if (file != null && index != null) return file + "#" + index;
+        Object id = hit.get("id");
+        return id == null ? null : id.toString();
+    }
+
+    public SearchResultDTO searchDocsWithFullContent(String question, int limit) {
+        synchronized (store) {
+            SearchResultDTO search = this.searchHybrid(question, limit * 2, qdrantClient.getDocCollection(), qdrantClient.getDocVectorName());
+            List<String> warnings = new ArrayList<>(search.warnings());
+            for (Map<String, Object> hit : search.results()) {
+                hit.put("matched_text", hit.get("text"));
+                String file = (String) hit.get("file_path");
+                if (file == null) continue;
+                int index = ((Number) hit.getOrDefault("chunk_index", 0)).intValue();
+                try {
+                    int start = Math.max(0, index - 2);
+                    int end = index + 2;
+                    String context = qdrantClient.scrollWithRange(qdrantClient.getDocCollection(), file, start, end, store.vectorFilter());
+                    if (context != null) {
+                        hit.put("text", context);
+                        hit.put("context_range", "分片 " + start + "–" + end);
+                    }
+                } catch (Exception e) {
+                    log.warn("上下文扩展失败，保留命中原文: file={}", file, e);
+                    if (!warnings.contains("上下文扩展不可用，已使用命中原文")) warnings.add("上下文扩展不可用，已使用命中原文");
+                }
+            }
+            String status = search.status();
+            if ("OK".equals(status) && !warnings.isEmpty()) status = "DEGRADED";
+            return new SearchResultDTO(search.results(), status, warnings);
+        }
     }
 }

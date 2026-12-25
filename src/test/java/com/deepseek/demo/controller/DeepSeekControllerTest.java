@@ -90,7 +90,7 @@ class DeepSeekControllerTest {
     void knowledgeChat_ShouldReturnReplyAndSources() throws Exception {
         when(generalRagService.ragChat("什么是 RAG", 5, null))
                 .thenReturn(new GeneralRagService.RagAnswer(
-                        "RAG 是检索增强生成", List.of(Map.of("index", 1, "file_name", "doc.md")), null));
+                        "RAG 是检索增强生成", List.of(Map.of("index", 1, "file_name", "doc.md")), null, Map.of("status", "OK")));
 
         mockMvc.perform(post("/api/chat/knowledge")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -106,7 +106,7 @@ class DeepSeekControllerTest {
     void knowledgeChat_ShouldIncludeVerificationWhenPresent() throws Exception {
         when(generalRagService.ragChat("问题", 5, null))
                 .thenReturn(new GeneralRagService.RagAnswer("回答", List.of(),
-                        Map.of("faithfulness", "HIGH", "reason", "有依据")));
+                        Map.of("faithfulness", "HIGH", "reason", "有依据"), Map.of("status", "OK")));
 
         mockMvc.perform(post("/api/chat/knowledge")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -120,7 +120,7 @@ class DeepSeekControllerTest {
     void knowledgeChat_ShouldPassHistoryToService() throws Exception {
         List<Map<String, String>> history = List.of(Map.of("role", "user", "content", "之前的问题"));
         when(generalRagService.ragChat(eq("它怎么配置"), eq(5), eq(history)))
-                .thenReturn(new GeneralRagService.RagAnswer("回答", List.of(), null));
+                .thenReturn(new GeneralRagService.RagAnswer("回答", List.of(), null, Map.of("status", "OK")));
 
         mockMvc.perform(post("/api/chat/knowledge")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -137,9 +137,11 @@ class DeepSeekControllerTest {
             Consumer<List<Map<String, Object>>> onSources = inv.getArgument(3);
             Consumer<String> onContent = inv.getArgument(4);
             onSources.accept(sources);
-            onContent.accept("OK");
+            onContent.accept("OK😀");
+            Consumer<Map<String, Object>> onMetadata = inv.getArgument(5);
+            onMetadata.accept(Map.of("verification", Map.of("status", "VERIFIED", "faithfulness", "LOW", "reason", "无依据")));
             return null;
-        }).when(generalRagService).ragChatStream(eq("什么是 RAG"), eq(5), isNull(), any(), any());
+        }).when(generalRagService).ragChatStream(eq("什么是 RAG"), eq(5), isNull(), any(), any(), any());
 
         MvcResult async = mockMvc.perform(post("/api/chat/knowledge/stream")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -154,18 +156,18 @@ class DeepSeekControllerTest {
         assertEquals(4, lines.length);
         assertTrue(lines[0].contains("\"sources\""));
         assertTrue(lines[0].contains("\"file_name\":\"doc.md\""));
-        assertEquals("{\"reply\":\"O\"}", lines[1]);
-        assertEquals("{\"reply\":\"K\"}", lines[2]);
+        assertEquals("OK😀", new com.fasterxml.jackson.databind.ObjectMapper().readTree(lines[1]).get("reply").asText());
+        assertTrue(lines[2].contains("\"faithfulness\":\"LOW\""));
         assertEquals("{\"done\":true}", lines[3]);
     }
 
     @Test
     void knowledgeSearch_ShouldReturnPerHitMetadataWithoutMerging() throws Exception {
-        when(vectorService.searchDocsWithFullContent("巴芒演义", 5)).thenReturn(List.of(
+        when(vectorService.searchDocsWithFullContent("巴芒演义", 5)).thenReturn(new com.deepseek.demo.service.IVectorSearchService.SearchResultDTO(List.of(
                 Map.of("file_name", "book.epub", "file_path", "book.epub", "location", "第 2 章",
                         "chunk_index", 5, "score", 0.031, "matched_text", "命中片段A", "text", "扩展上下文A"),
                 Map.of("file_name", "book.epub", "file_path", "book.epub", "location", "第 8 章",
-                        "chunk_index", 22, "score", 0.024, "matched_text", "命中片段B", "text", "扩展上下文B")));
+                        "chunk_index", 22, "score", 0.024, "matched_text", "命中片段B", "text", "扩展上下文B")), "OK", List.of()));
 
         mockMvc.perform(post("/api/chat/knowledge/search")
                         .contentType(MediaType.APPLICATION_JSON)

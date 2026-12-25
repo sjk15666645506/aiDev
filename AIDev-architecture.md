@@ -131,7 +131,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │   │   └── ActionType.java                # 枚举 READ / WRITE㉕
 │   ├── controller/
 │   │   ├── DeepSeekController.java        # 聊天 & 知识库 API（含 history / sources / verification）
-│   │   ├── KnowledgeController.java       # 文档摄入（超长段落硬切 + 旧分片清理）& 同步 API
+│   │   ├── KnowledgeController.java       # 入库任务受理/查询、文档列表/删除、索引重建 API
 │   │   ├── AgentController.java           # Agent㉒ 对话 & 确认 API
 │   │   └── GlobalExceptionHandler.java    # 全局异常处理（@RestControllerAdvice）
 │   ├── dto/
@@ -238,7 +238,9 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | 组件 | 职责 | 端口 | 技术栈 |
 |------|------|------|--------|
 | DeepSeekController | 聊天、RAG①、知识库搜索的 HTTP 入口（支持 `history` / `sources` / `verification`） | 8081 | Spring Boot |
-| KnowledgeController | 文档摄入（超长段落硬切、写前清理旧分片）、Meilisearch⑧ 同步管理 | 8081 | Spring Boot |
+| KnowledgeController | 入库任务与文档管理 HTTP 入口 | 8081 | Spring Boot |
+| KnowledgeIngestionService | 文件解析、分块、受控异步写入、发布与残留清理 | — | Java |
+| KnowledgeStore | 本地任务及已发布批次的原子登记 | — | JSON 文件 |
 | AgentController | Agent㉒ 对话 & 确认回调 HTTP 入口 | 8081 | Spring Boot |
 | GlobalExceptionHandler | 全局异常 → JSON（@RestControllerAdvice） | — | Spring Boot |
 | TraceFilter | 全链路 traceId 注入（MDC + X-Trace-Id 响应头） | — | OncePerRequestFilter |
@@ -246,7 +248,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | GeneralRagService | RAG① 流程编排：改写 → 检索 → 精排 → 过滤 → 组装提示 → LLM② → 忠实度校验 | — | — |
 | QueryRewriteService | 多轮指代消解：有 history 时将最新问题改写为独立检索问题 | — | DeepSeek API |
 | RerankService | 对 RRF⑩ 候选做 LLM listwise 精排并取前 limit 条 | — | DeepSeek API |
-| FaithfulnessService | 非流式回答忠实度校验（LLM-as-judge，HIGH/MEDIUM/LOW） | — | DeepSeek API |
+| FaithfulnessService | 回答结束后忠实度校验（LLM-as-judge，HIGH/MEDIUM/LOW 或 UNVERIFIED） | — | DeepSeek API |
 | VectorService | 混合检索（向量 + BM25⑨ + 中文 bigram 关键词 + RRF⑩ 合并）+ 上下文扩展 | 16333 | Qdrant + Meilisearch |
 | QdrantClient | Qdrant⑤ HTTP 通信（含按 file_path 删除分片） | 16333 | Qdrant REST API |
 | EmbeddingClient | Embedding③ + 5min 缓存 | 11434 | Ollama nomic-embed-text |
@@ -268,7 +270,7 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | 接口 | 实现类 | 核心方法数 |
 |------|--------|-----------|
 | `ILlmService` | `LangChain4jLlmService` | 5 |
-| `IVectorSearchService` | `VectorService` | 7 + 1 静态方法 |
+| `IVectorSearchService` | `VectorService` | 2 + 1 静态方法 |
 | `IToolRegistry` | `ToolRegistry` | 7 |
 | `IConversationStore` | `ConversationStore` | 12 |
 
@@ -285,7 +287,7 @@ LangChain4jLlmService
 └── chatStream(msg, callback) → OpenAiStreamingChatModel.chat()
 ```
 
-- 模型：`deepseek-v4-flash`
+- 模型由 `deepseek.model` 指定；当前配置为 `deepseek-flash`
 - 所有消费者（聊天、Agent、知识库问答）共用此单一 LLM 服务
 
 ### 3.4 RAG 增强链路
@@ -298,13 +300,17 @@ LangChain4jLlmService
                  └─ GeneralRagService 阈值过滤(rag.score-threshold) → 字符预算截断（保持精排序）→ 编号提示词 [n] 来源: xxx
                       └─ LLM 生成回答（引用 [n]）
                            ├─ sources              [{"index","file_name","file_path","chunk_index","score"}]（流式首行输出）
-                           └─ FaithfulnessService  非流式追加 LLM 校验（rag.verify.enabled，失败/关闭不返回）
+                           └─ FaithfulnessService  回答结束后追加 LLM 校验（rag.verify.enabled，失败/关闭返回 UNVERIFIED）
 ```
 
 - 中文关键词按二元组切分（整句中文无法与文档字面匹配）；合并后不再按"关键词命中为 0"硬删语义结果
 - 上下文截断保持传入顺序（RRF 序或精排序），不再按原始 score 重排
-- 流式接口 `/api/chat/knowledge/stream` 具备改写与精排，不做忠实度校验
-- Java 摄入分块：按空行分段，单段落超 1500 字符硬切（步长 1200，overlap 300），写入前按 `file_path` 删除旧分片
+- 流式接口 `/api/chat/knowledge/stream` 在回答结束后输出 verification，再输出 done；校验关闭或失败明确返回 UNVERIFIED
+- Java 摄入由 KnowledgeIngestionService 统一分块、向量化和双索引发布；有界后台队列返回任务 ID，新批次完成后原子登记发布记录，旧分片按旧 ID 清理
+- KnowledgeStore 将任务及已发布批次保存到 `.aidev-knowledge`；检索排除未发布批次，进程中断保留原版本，残留清理自动重试；仅支持单实例本地目录
+- 文档 ID 独立于文件名；同名不同内容共存，同内容重复提交复用，替换必须传目标 docId
+- 向量与全文检索分别降级，响应含 retrieval（OK/DEGRADED/EMPTY/UNAVAILABLE）；无参考内容明确拒答，不静默转为纯聊天
+- sources 含模型实际使用的 text 快照；前端展示校验结果，并可展开引用快照。本地会话仍保存到用户选择的磁盘目录
 
 ### 3.5 ~ 3.12 （Agent 引擎等其余组件详见原文档）
 
@@ -321,7 +327,11 @@ LangChain4jLlmService
 | POST | `/api/chat/knowledge` | 文档知识库问答（非流式）；入参可选 `history`，响应含 `sources`、`verification` |
 | POST | `/api/chat/knowledge/stream` | 文档知识库问答（流式 SSE⑯）；首行 `{"sources":[...]}`，随后 `{"reply":"x"}`，末行 `{"done":true}` |
 | POST | `/api/chat/knowledge/search` | 纯检索（不经 LLM②） |
-| POST | `/api/knowledge/ingest/doc` | 文档摄入（docx/pdf/pptx/xlsx 等；先删同文档旧分片再写入） |
+| POST | `/api/knowledge/ingest/upload` | multipart 文件上传，返回 202 + taskId；可选 docId 显式替换 |
+| POST | `/api/knowledge/ingest/text` | Python 传入统一分段及来源元数据，返回入库任务 |
+| GET | `/api/knowledge/ingest/tasks/{taskId}` | 查询任务阶段、进度、失败原因 |
+| GET | `/api/knowledge/docs` | 已发布文档列表，按 docId 管理 |
+| POST | `/api/knowledge/docs/delete` | docId 删除，先移除检索可见性，失败的物理清理自动重试 |
 | POST | `/api/knowledge/sync/meilisearch` | Qdrant⑤ → Meilisearch⑧ 全量同步 |
 | POST | `/api/agent/chat` | Agent㉒ 对话入口 |
 | POST | `/api/agent/confirm` | Agent 确认回调㉕ |
@@ -338,7 +348,7 @@ LangChain4jLlmService
 deepseek:
   api-key: ${DEEPSEEK_API_KEY}
   base-url: https://api.deepseek.com
-  model: deepseek-v4-flash
+  model: deepseek-flash
 
 qdrant:
   host: localhost
@@ -417,7 +427,7 @@ store:
 | 检索策略 | 向量④ + BM25⑨ 双路 + RRF⑩ 合并(k=60) + LLM 精排 | 语义+关键词互补，精排提升 Top 相关性 |
 | 多轮指代消解 | LLM 改写检索问题（请求体可选 `history`） | 追问"它如何…"能检索到正确文档，无状态免会话存储 |
 | 引用溯源 | 响应返回 `sources` + 提示词 `[编号]` 引用 | 回答可审计、可定位来源 |
-| 忠实度校验 | 非流式追加 LLM-as-judge（HIGH/MEDIUM/LOW） | 暴露无依据回答风险；流式不做以保首字延迟 |
+| 忠实度校验 | 回答结束后追加 LLM-as-judge（HIGH/MEDIUM/LOW） | 流式先返回回答再校验；失败明确 UNVERIFIED |
 | RAG 评测 | `scripts/rag_eval`：eval_set + 评测脚本 | 量化 Hit@k/MRR/关键词覆盖/忠实度，用于改造前后对比 |
 | **Agent㉒ 模式** | **ReAct㉓ 循环 + HITL㉕ 双重确认** | **自动规划 + 人工兜底** |
 | **路由架构** | **三层路由：DomainRouter → ToolRetriever → CapabilityGuard** | **逐层过滤工具空间** |

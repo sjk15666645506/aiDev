@@ -136,20 +136,17 @@ public class AgentService {
             conversationStore.setApprovedPlan(conversationId, cp.getPlanToolCalls());
 
             if (feedback != null && !feedback.isEmpty()) {
-                removeLastAssistantMessage(messages);
-                messages.add(UserMessage.from(
+                this.replaceLastAssistantMessage(messages, UserMessage.from(
                         "操作计划已确认，但请按以下调整后执行: " + feedback));
             } else {
-                removeLastAssistantMessage(messages);
-                messages.add(SystemMessage.from(
+                this.replaceLastAssistantMessage(messages, SystemMessage.from(
                         "用户已确认操作计划。请严格按以下计划逐项执行，不得增删改操作。\n" +
                         "已批准的计划:\n" + reActEngine.formatPlan(cp.getPlanToolCalls())));
             }
             return reActEngine.agentLoop(conversationId, messages);
 
         } else if (feedback != null && !feedback.isEmpty()) {
-            removeLastAssistantMessage(messages);
-            messages.add(UserMessage.from(
+            this.replaceLastAssistantMessage(messages, UserMessage.from(
                     "请根据以下意见调整方案: " + feedback));
             return reActEngine.agentLoop(conversationId, messages);
 
@@ -166,8 +163,7 @@ public class AgentService {
                                              boolean confirm, String feedback) {
         if (!confirm) {
             if (feedback != null && !feedback.isEmpty()) {
-                removeLastAssistantMessage(messages);
-                messages.add(UserMessage.from(
+                this.replaceLastAssistantMessage(messages, UserMessage.from(
                         "请按以下调整后重新执行: " + feedback));
                 appendPendingHint(messages, cp.getPendingRequests(objectMapper));
                 return reActEngine.agentLoop(conversationId, messages);
@@ -179,8 +175,7 @@ public class AgentService {
         }
 
         if (feedback != null && !feedback.isEmpty()) {
-            removeLastAssistantMessage(messages);
-            messages.add(UserMessage.from(
+            this.replaceLastAssistantMessage(messages, UserMessage.from(
                     "确认执行，但请按以下调整: " + feedback));
             appendPendingHint(messages, cp.getPendingRequests(objectMapper));
             return reActEngine.agentLoop(conversationId, messages);
@@ -216,7 +211,7 @@ public class AgentService {
 
     private String retrieveKnowledge(String question) {
         try {
-            List<Map<String, Object>> contexts = vectorService.searchDocsWithFullContent(question, 5);
+            List<Map<String, Object>> contexts = vectorService.searchDocsWithFullContent(question, 5).results();
             if (contexts == null || contexts.isEmpty()) {
                 return "";
             }
@@ -259,6 +254,11 @@ public class AgentService {
                 return;
             }
         }
+    }
+
+    private void replaceLastAssistantMessage(List<ChatMessage> messages, ChatMessage message) {
+        this.removeLastAssistantMessage(messages);
+        messages.add(message);
     }
 
     private void appendPendingHint(List<ChatMessage> messages,

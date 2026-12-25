@@ -74,7 +74,7 @@ class AgentServiceTest {
     @Test
     void chat_ShouldReturnDone_WhenNoToolCalls() {
         when(vectorService.searchDocsWithFullContent(anyString(), anyInt()))
-                .thenReturn(new ArrayList<>());
+                .thenReturn(new com.deepseek.demo.service.IVectorSearchService.SearchResultDTO(List.of(), "EMPTY", List.of()));
 
         AiMessage aiMessage = AiMessage.from("你好！有什么可以帮助你的吗？");
         ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
@@ -92,7 +92,7 @@ class AgentServiceTest {
     @Test
     void chat_ShouldCreatePlanConfirmation_WhenToolCallsAndPlanNotConfirmed() {
         when(vectorService.searchDocsWithFullContent(anyString(), anyInt()))
-                .thenReturn(new ArrayList<>());
+                .thenReturn(new com.deepseek.demo.service.IVectorSearchService.SearchResultDTO(List.of(), "EMPTY", List.of()));
 
         ToolExecutionRequest toolCall = ToolExecutionRequest.builder()
                 .id("call_1")
@@ -129,7 +129,7 @@ class AgentServiceTest {
     @Test
     void chat_ShouldReturnError_WhenDeepSeekThrowsException() {
         when(vectorService.searchDocsWithFullContent(anyString(), anyInt()))
-                .thenReturn(new ArrayList<>());
+                .thenReturn(new com.deepseek.demo.service.IVectorSearchService.SearchResultDTO(List.of(), "EMPTY", List.of()));
 
         when(deepSeekService.chatWithTools(anyList(), anyList()))
                 .thenThrow(new RuntimeException("API 调用失败"));
@@ -369,7 +369,7 @@ class AgentServiceTest {
     @Test
     void agentLoop_ShouldReturnTimeout_WhenMaxIterationsReached() {
         when(vectorService.searchDocsWithFullContent(anyString(), anyInt()))
-                .thenReturn(new ArrayList<>());
+                .thenReturn(new com.deepseek.demo.service.IVectorSearchService.SearchResultDTO(List.of(), "EMPTY", List.of()));
 
         ToolExecutionRequest toolCall = ToolExecutionRequest.builder()
                 .id("call_1").name("query_task").arguments("{\"assignee\":\"张三\"}").build();

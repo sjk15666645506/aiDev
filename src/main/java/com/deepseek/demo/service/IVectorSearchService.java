@@ -5,34 +5,23 @@ import java.util.*;
 public interface IVectorSearchService {
     int MAX_CONTEXT_CHARS = 12000;
 
-    List<Map<String, Object>> searchHybrid(String question, int limit, String collection, String vectorName);
-    List<Map<String, Object>> searchDocs(String question, int limit);
-    List<Map<String, Object>> searchDocsWithFullContent(String question, int limit);
-    void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks, String location);
-    void deleteDoc(String fileId);
-    /** 获取某文档当前全部分片 id */
-    List<String> listDocChunkIds(String fileId);
-    /** 已入库文档列表：按 file_path 聚合，返回 filePath/fileName/chunks */
-    List<Map<String, Object>> listDocuments();
-    String fetchCompleteDocContent(String fileId);
-    int getQdrantPort();
+    record SearchResultDTO(List<Map<String, Object>> results, String status, List<String> warnings) {}
+
+    SearchResultDTO searchHybrid(String question, int limit, String collection, String vectorName);
+    SearchResultDTO searchDocsWithFullContent(String question, int limit);
 
     static List<Map<String, Object>> truncateContexts(List<Map<String, Object>> contexts, int maxChars) {
-        if (contexts == null || contexts.isEmpty()) return contexts;
-        if (maxChars <= 0) maxChars = MAX_CONTEXT_CHARS;
-
-        // 保持传入顺序（RRF 序或精排序），按字符预算截断，不再按 score 重排
+        if (contexts == null || contexts.isEmpty()) return List.of();
+        int remaining = maxChars > 0 ? maxChars : MAX_CONTEXT_CHARS;
         List<Map<String, Object>> result = new ArrayList<>();
-        int total = 0;
         for (Map<String, Object> ctx : contexts) {
-            String text = (String) ctx.get("text");
-            int len = text != null ? text.length() : 0;
-            if (result.isEmpty() || total + len <= maxChars) {
-                result.add(ctx);
-                total += len;
-            } else {
-                break;
-            }
+            if (remaining == 0) break;
+            String text = (String) ctx.getOrDefault("text", "");
+            Map<String, Object> copy = new HashMap<>(ctx);
+            int take = Math.min(text.length(), remaining);
+            copy.put("text", text.substring(0, take));
+            result.add(copy);
+            remaining -= take;
         }
         return result;
     }

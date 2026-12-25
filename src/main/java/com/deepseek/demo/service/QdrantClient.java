@@ -126,7 +126,8 @@ public class QdrantClient {
 
     // ── Search (REST API) ──
 
-    public List<Map<String, Object>> search(String collection, float[] vector, int limit, String vectorName) {
+    public List<Map<String, Object>> search(String collection, float[] vector, int limit, String vectorName,
+                                            Map<String, Object> filter) {
         String url = qdrantUrl("/collections/" + collection + "/points/search");
 
         Map<String, Object> body = new HashMap<>();
@@ -134,6 +135,7 @@ public class QdrantClient {
         body.put("limit", limit);
         body.put("with_payload", true);
         body.put("with_vector", false);
+        body.put("filter", filter);
 
         try {
             JsonNode result = postJson(url, body).path("result");
@@ -163,7 +165,7 @@ public class QdrantClient {
             return results;
         } catch (HttpClientErrorException e) {
             log.error("REST API 搜索失败({}): {}", e.getRawStatusCode(), e.getMessage());
-            return Collections.emptyList();
+            throw e;
         }
     }
 
@@ -251,25 +253,9 @@ public class QdrantClient {
         try {
             scrollAllPoints(url, baseBody, pt -> ids.add(pt.path("id").asText()));
         } catch (Exception e) {
-            log.warn("查询文档分片 id 失败: fileId={} — {}", StringUtils.truncate(fileId, 80), e.getMessage());
+            throw new IllegalStateException("查询文档分片失败", e);
         }
         return ids;
-    }
-
-    /** 按文档路径删除该文档的所有分片点，避免重复入库或失败重试产生重复数据 */
-    public void deleteByFileId(String fileId) {
-        String url = qdrantUrl("/collections/" + docCollection + "/points/delete");
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("filter", pathMatchFilter(fileId));
-
-        try {
-            postJson(url, body);
-            log.info("已删除文档旧分片: fileId={}", StringUtils.truncate(fileId, 80));
-        } catch (Exception e) {
-            log.warn("删除文档旧分片失败(非致命): fileId={} — {}",
-                    StringUtils.truncate(fileId, 80), e.getMessage());
-        }
     }
 
     private Map<String, Object> pathMatchFilter(String fileId) {
@@ -300,82 +286,51 @@ public class QdrantClient {
 
     // ── Upsert (HTTP — QdrantEmbeddingStore 不支持自定义 ID + payload) ──
 
-    public void upsert(String id, float[] vector, String text, String fileId,
-                       int chunkIndex, int totalChunks, String location) {
-        if (vector == null || vector.length == 0) {
-            log.warn("跳过空向量 upsert: id={}", StringUtils.truncate(id, 50));
-            return;
-        }
-        String url = qdrantUrl("/collections/" + docCollection + "/points");
-
-        Map<String, Object> payload = new HashMap<>();
-        payload.put("text", text);
-        payload.put("chunk_index", chunkIndex);
-        payload.put("total_chunks", totalChunks);
-        payload.put("file_path", fileId);
-        if (fileId != null) {
-            int idx = fileId.lastIndexOf('/');
-            payload.put("file_name", idx >= 0 ? fileId.substring(idx + 1) : fileId);
-        }
-        if (location != null && !location.isEmpty()) {
-            payload.put("location", location);
-        }
-
-        Map<String, Object> point = new HashMap<>();
-        point.put("id", id);
-        point.put("vector", toVectorParam(vector, docVectorName));
-        point.put("payload", payload);
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("points", Collections.singletonList(point));
-
-        putJson(url, body);
-        log.info("写入文档库成功: id={}, fileId={}, chunk={}/{}",
-                StringUtils.truncate(id, 50), fileId, chunkIndex + 1, totalChunks);
+    public void upsertBatch(List<Map<String, Object>> points) {
+        putJson(qdrantUrl("/collections/" + docCollection + "/points?wait=true"), Map.of("points", points));
+        log.info("向量批次写入完成: collection={}, count={}", docCollection, points.size());
     }
 
-    // ── Scroll (HTTP — QdrantEmbeddingStore 无对应操作) ──
-
-    public String scrollAndAssemble(String collection, String filePath) {
-        String url = qdrantUrl("/collections/" + collection + "/points/scroll");
-
-        Map<String, Object> filter = new HashMap<>();
-        filter.put("should", buildFileMatchShould(filePath));
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("filter", filter);
-        body.put("limit", 100);
-        body.put("with_payload", true);
-
-        JsonNode points = postJson(url, body).path("result").path("points");
-        return sortAndAssemble(points);
+    public void deleteDocPoints(List<String> ids) {
+        if (ids.isEmpty()) return;
+        postJson(qdrantUrl("/collections/" + docCollection + "/points/delete?wait=true"), Map.of("points", ids));
+        log.info("向量分片清理完成: collection={}, count={}", docCollection, ids.size());
     }
 
-    public String scrollWithRange(String collection, String filePath, int startIdx, int endIdx) {
-        String url = qdrantUrl("/collections/" + collection + "/points/scroll");
+    public List<Map<String, Object>> allDocuments() {
+        List<Map<String, Object>> result = new ArrayList<>();
+        try {
+            scrollAllPoints(qdrantUrl("/collections/" + docCollection + "/points/scroll"),
+                    Map.of("limit", 256, "with_payload", true, "with_vectors", false), pt -> {
+                        Map<String, Object> doc = new HashMap<>();
+                        doc.put("id", pt.path("id").asText());
+                        pt.path("payload").fields().forEachRemaining(e -> {
+                            if (e.getValue().isIntegralNumber()) doc.put(e.getKey(), e.getValue().asInt());
+                            else doc.put(e.getKey(), e.getValue().asText());
+                        });
+                        result.add(doc);
+                    });
+        } catch (Exception e) {
+            throw new IllegalStateException("读取向量索引失败", e);
+        }
+        return result;
+    }
 
-        Map<String, Object> range = new HashMap<>();
-        range.put("gte", startIdx);
-        range.put("lte", endIdx);
-
-        List<Object> chunkIndexOr = new ArrayList<>();
+    public String scrollWithRange(String collection, String filePath, int startIdx, int endIdx,
+                                  Map<String, Object> visibility) {
+        List<Object> indices = new ArrayList<>();
         for (String key : new String[]{"chunk_index", "chunkIndex"}) {
-            Map<String, Object> rc = new HashMap<>();
-            rc.put("key", key);
-            rc.put("range", range);
-            chunkIndexOr.add(rc);
+            indices.add(Map.of("key", key, "range", Map.of("gte", startIdx, "lte", endIdx)));
         }
-
-        Map<String, Object> filter = new HashMap<>();
-        filter.put("must", buildFileMatchShould(filePath));
-        filter.put("should", chunkIndexOr);
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("filter", filter);
-        body.put("limit", 100);
-        body.put("with_payload", true);
-
-        JsonNode points = postJson(url, body).path("result").path("points");
+        Map<String, Object> filter = Map.of("must", List.of(
+                Map.of("should", buildFileMatchShould(filePath)), Map.of("should", indices), visibility));
+        List<JsonNode> points = new ArrayList<>();
+        try {
+            scrollAllPoints(qdrantUrl("/collections/" + collection + "/points/scroll"),
+                    Map.of("filter", filter, "limit", 100, "with_payload", true), points::add);
+        } catch (Exception e) {
+            throw new IllegalStateException("上下文读取失败", e);
+        }
         return sortAndAssemble(points);
     }
 
@@ -392,50 +347,21 @@ public class QdrantClient {
         return fileMatchOr;
     }
 
-    private String sortAndAssemble(JsonNode points) {
-        if (points.size() == 0) return null;
+    private String sortAndAssemble(List<JsonNode> points) {
+        if (points.isEmpty()) return null;
 
-        List<JsonNode> sorted = new ArrayList<>();
-        points.forEach(sorted::add);
-        sorted.sort(Comparator.comparingInt(p -> {
+        points.sort(Comparator.comparingInt(p -> {
             JsonNode pl = p.path("payload");
             return pl.has("chunk_index") ? pl.get("chunk_index").asInt(0)
                     : pl.has("chunkIndex") ? pl.get("chunkIndex").asInt(0) : 0;
         }));
 
         StringBuilder full = new StringBuilder();
-        for (JsonNode p : sorted) {
+        for (JsonNode p : points) {
             String text = extractPayloadField(p.path("payload"), "text", "content");
             if (text != null) full.append(text).append('\n');
         }
         return full.toString().strip();
-    }
-
-    // ── List documents ──
-
-    /** 分页滚动读取文档集全部分片的 file_path/file_name
-     * @return 分片列表，每项含 file_path/file_name */
-    public List<Map<String, Object>> scrollAllDocPayloads() {
-        String url = qdrantUrl("/collections/" + docCollection + "/points/scroll");
-        List<Map<String, Object>> result = new ArrayList<>();
-        Map<String, Object> baseBody = new HashMap<>();
-        baseBody.put("limit", 256);
-        baseBody.put("with_payload", true);
-        baseBody.put("with_vectors", false);
-        try {
-            scrollAllPoints(url, baseBody, pt -> {
-                JsonNode pl = pt.path("payload");
-                String filePath = extractPayloadField(pl, "file_path", "filePath");
-                String fileName = extractPayloadField(pl, "file_name", "fileName");
-                Map<String, Object> item = new HashMap<>();
-                item.put("file_path", filePath == null ? "" : filePath);
-                item.put("file_name", fileName == null ? "" : fileName);
-                result.add(item);
-            });
-        } catch (Exception e) {
-            log.warn("读取文档列表失败: {}", e.getMessage());
-        }
-        return result;
     }
 
     // ── Payload parsing ──
@@ -478,5 +404,4 @@ public class QdrantClient {
 
     public String getDocCollection() { return docCollection; }
     public String getDocVectorName() { return docVectorName; }
-    public int getQdrantPort() { return qdrantPort; }
 }

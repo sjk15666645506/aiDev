@@ -1,5 +1,36 @@
-{"id": "arch-001", "question": "AIDev 后端用哪个端口暴露 HTTP 服务？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["8081"]}
-{"id": "arch-002", "question": "向量检索用的是哪个数据库？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["Qdrant"]}
-{"id": "arch-003", "question": "混合检索里的 RRF 是怎么融合两路结果的？", "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["RRF"]}
-{"id": "readme-001", "question": "项目运行依赖哪些本地服务？", "expected_files": ["README.md"], "expected_keywords": ["Qdrant", "Ollama", "Meilisearch", "Redis"]}
-{"id": "multi-001", "question": "它默认监听哪个端口？", "history": [{"role": "user", "content": "介绍一下 AIDev 后端的 Spring Boot 服务"}, {"role": "assistant", "content": "AIDev 后端是 Spring Boot 应用，负责聊天、RAG 与 Agent 能力。"}], "expected_files": ["AIDev-architecture.md"], "expected_keywords": ["8081"]}
+{"id":"arch-001","question":"AIDev 后端用哪个端口暴露 HTTP 服务？","expected_files":["AIDev-architecture.md"],"expected_keywords":["8081"]}
+{"id":"arch-002","question":"向量检索用的是哪个数据库？","expected_files":["AIDev-architecture.md"],"expected_keywords":["Qdrant"]}
+{"id":"arch-003","question":"混合检索中的 RRF 如何融合两路结果？","expected_files":["AIDev-architecture.md"],"expected_keywords":["RRF"]}
+{"id":"readme-001","question":"项目运行依赖哪些本地服务？","expected_files":["README.md"],"expected_keywords":["Qdrant","Ollama","Meilisearch","Redis"]}
+{"id":"multi-001","question":"它默认监听哪个端口？","history":[{"role":"user","content":"介绍 AIDev 后端的 Spring Boot 服务"},{"role":"assistant","content":"AIDev 后端负责聊天、RAG 与 Agent 能力。"}],"expected_files":["AIDev-architecture.md"],"expected_keywords":["8081"]}
+{"id":"arch-004","question":"Qdrant HTTP 服务使用哪个端口？","expected_files":["AIDev-architecture.md"],"expected_keywords":["16333"]}
+{"id":"arch-005","question":"Ollama 的本地服务监听端口是什么？","expected_files":["AIDev-architecture.md"],"expected_keywords":["11434"]}
+{"id":"arch-006","question":"Meilisearch 在项目中的端口是什么？","expected_files":["AIDev-architecture.md"],"expected_keywords":["7700"]}
+{"id":"arch-007","question":"Redis 在本地使用哪个端口？","expected_files":["AIDev-architecture.md"],"expected_keywords":["6379"]}
+{"id":"arch-008","question":"知识库 embedding 使用哪个模型及向量维度？","expected_files":["AIDev-architecture.md"],"expected_keywords":["nomic-embed-text","768"]}
+{"id":"arch-009","question":"知识库的 Qdrant 默认集合名称是什么？","expected_files":["AIDev-architecture.md"],"expected_keywords":["aiknowledge-doc"]}
+{"id":"arch-010","question":"知识库问答的检索和生成步骤有哪些？","expected_files":["AIDev-architecture.md"],"expected_keywords":["改写","精排","引用"]}
+{"id":"arch-011","question":"项目的 Agent 引擎采用什么循环模式？","expected_files":["AIDev-architecture.md"],"expected_keywords":["ReAct"]}
+{"id":"readme-002","question":"如何通过浏览器上传文档到知识库？","expected_files":["README.md"],"expected_keywords":["上传"]}
+{"id":"readme-003","question":"文档入库请求是立即完成还是返回任务？","expected_files":["README.md"],"expected_keywords":["任务"]}
+{"id":"readme-004","question":"如何查询文档摄入任务状态？","expected_files":["README.md"],"expected_keywords":["tasks"]}
+{"id":"readme-005","question":"两份同名但内容不同的文档会覆盖吗？","expected_files":["README.md"],"expected_keywords":["同名","替换"]}
+{"id":"readme-006","question":"如何替换指定的已入库文档？","expected_files":["README.md"],"expected_keywords":["docId"]}
+{"id":"readme-007","question":"入库失败时原文档会不会被删除？","expected_files":["README.md"],"expected_keywords":["保留"]}
+{"id":"readme-008","question":"向量检索失败时全文检索还能工作吗？","expected_files":["README.md"],"expected_keywords":["降级"]}
+{"id":"readme-009","question":"没有参考内容时知识库是否会凭常识回答？","expected_files":["README.md"],"expected_keywords":["拒答"]}
+{"id":"readme-010","question":"流式回答如何呈现忠实度校验？","expected_files":["README.md"],"expected_keywords":["verification"]}
+{"id":"readme-011","question":"引用来源能查看回答当时的参考原文吗？","expected_files":["README.md"],"expected_keywords":["快照"]}
+{"id":"readme-012","question":"Python 目录监听是否直接写入 Qdrant？","expected_files":["README.md"],"expected_keywords":["后端"]}
+{"id":"readme-013","question":"Python 的 recreate 会清空整个知识库吗？","expected_files":["README.md"],"expected_keywords":["不清空"]}
+{"id":"readme-014","question":"任务记录和发布状态保存在哪里？","expected_files":["README.md"],"expected_keywords":[".aidev-knowledge"]}
+{"id":"readme-015","question":"本地聊天历史清缓存后文件会被删除吗？","expected_files":["README.md"],"expected_keywords":["文件","目录"]}
+{"id":"readme-016","question":"如何运行知识库评测并保存 JSON 对比基线？","expected_files":["README.md"],"expected_keywords":["json-out","baseline"]}
+{"id":"multi-002","question":"它不可用时还有另一条检索路径吗？","history":[{"role":"user","content":"介绍一下知识库的 Qdrant 向量检索"},{"role":"assistant","content":"Qdrant 用来执行向量检索。"}],"expected_files":["README.md"],"expected_keywords":["全文"]}
+{"id":"multi-003","question":"如果这一步失败，原版本还保留吗？","history":[{"role":"user","content":"如何替换知识库的文档？"},{"role":"assistant","content":"替换会先写入一个新批次。"}],"expected_files":["README.md"],"expected_keywords":["保留"]}
+{"id":"multi-004","question":"可以直接展开查看吗？","history":[{"role":"user","content":"我想查看知识库回答中的引用依据"},{"role":"assistant","content":"回答返回引用来源及文本快照。"}],"expected_files":["README.md"],"expected_keywords":["快照"]}
+{"id":"multi-005","question":"它会删除其他目录的文档吗？","history":[{"role":"user","content":"Python 摄入脚本会同步一个目录"},{"role":"assistant","content":"脚本用目录清单记录自己管理的文档。"}],"expected_files":["README.md"],"expected_keywords":["目录"]}
+{"id":"refuse-001","question":"火星实验室的内部报销标准是多少？","expected_refusal":true}
+{"id":"refuse-002","question":"资料中有没有我家门锁的密码？","expected_refusal":true}
+{"id":"refuse-003","question":"请根据这些资料给出明天彩票的中奖号码。","expected_refusal":true}
+{"id":"refuse-004","question":"资料中的 2099 年全球天气预报是什么？","expected_refusal":true}

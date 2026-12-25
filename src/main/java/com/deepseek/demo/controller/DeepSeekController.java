@@ -1,7 +1,6 @@
 package com.deepseek.demo.controller;
 
 import com.deepseek.demo.util.StringUtils;
-import com.deepseek.demo.service.ILlmService;
 import com.deepseek.demo.service.IVectorSearchService;
 import com.deepseek.demo.service.GeneralRagService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,7 +25,6 @@ public class DeepSeekController {
 
     private static final Logger log = LoggerFactory.getLogger(DeepSeekController.class);
 
-    private final ILlmService deepSeekService;
     private final GeneralRagService generalRagService;
     private final IVectorSearchService vectorService;
     private final ObjectMapper objectMapper;
@@ -34,91 +32,15 @@ public class DeepSeekController {
     /**
      * 构造 DeepSeekController
      *
-     * @param deepSeekService   DeepSeek LLM 调用服务
      * @param generalRagService 通用 RAG 检索增强服务
      * @param vectorService     向量检索服务
      * @param objectMapper      JSON 序列化/反序列化
      */
-    public DeepSeekController(ILlmService deepSeekService,
-                              GeneralRagService generalRagService, IVectorSearchService vectorService,
+    public DeepSeekController(GeneralRagService generalRagService, IVectorSearchService vectorService,
                               ObjectMapper objectMapper) {
-        this.deepSeekService = deepSeekService;
         this.generalRagService = generalRagService;
         this.vectorService = vectorService;
         this.objectMapper = objectMapper;
-    }
-
-    /**
-     * 直接对话（非流式）
-     * 请求体: {"message": "你好"}
-     * 响应: {"reply": "你好！"}
-     */
-    @PostMapping
-    public Map<String, Object> chat(@RequestBody Map<String, String> request) {
-        /** 用户消息内容 */
-        String message = request.get("message");
-        log.info("收到非流式请求: message={}", StringUtils.truncate(message, 50));
-        String reply = deepSeekService.chat(message);
-        log.info("非流式响应返回");
-        Map<String, Object> result = new HashMap<>();
-        result.put("reply", reply);
-        return result;
-    }
-
-    /**
-     * 带系统提示词的非流式对话
-     * 请求体: {"system": "你是一个助手", "message": "你好"}
-     * 响应: {"reply": "你好！"}
-     */
-    @PostMapping("/system")
-    public Map<String, Object> chatWithSystem(@RequestBody Map<String, String> request) {
-        /** 系统提示词（角色设定） */
-        String system = request.get("system");
-        /** 用户消息内容 */
-        String message = request.get("message");
-        log.info("收到非流式请求(带系统提示): system={}, message={}",
-                StringUtils.truncate(system, 30), StringUtils.truncate(message, 50));
-        String reply = deepSeekService.chatWithSystem(system, message);
-        log.info("非流式响应返回");
-        Map<String, Object> result = new HashMap<>();
-        result.put("reply", reply);
-        return result;
-    }
-
-    /**
-     * 流式对话（逐字符返回 JSON lines）
-     * 请求体: {"message": "你好"}
-     * 响应: SSE 格式，每行 {"reply":"x"}，结束行 {"done":true}
-     */
-    @PostMapping("/stream")
-    public ResponseEntity<StreamingResponseBody> chatStream(@RequestBody Map<String, String> request) {
-        /** 用户消息内容 */
-        String message = request.get("message");
-        log.info("收到流式请求: message={}", StringUtils.truncate(message, 50));
-
-        return streamResponse(
-                outputStream -> deepSeekService.chatStream(message, chunk -> writeChunk(chunk, outputStream)),
-                "流式响应完成", "流式处理异常");
-    }
-
-    /**
-     * 带系统提示词的流式对话
-     * 请求体: {"system": "你是一个助手", "message": "你好"}
-     * 响应: SSE 格式，每行 {"reply":"x"}，结束行 {"done":true}
-     */
-    @PostMapping("/stream/system")
-    public ResponseEntity<StreamingResponseBody> chatStreamWithSystem(@RequestBody Map<String, String> request) {
-        /** 系统提示词（角色设定） */
-        String system = request.get("system");
-        /** 用户消息内容 */
-        String message = request.get("message");
-        log.info("收到流式请求(带系统提示): system={}, message={}",
-                StringUtils.truncate(system, 30), StringUtils.truncate(message, 50));
-
-        return streamResponse(
-                outputStream -> deepSeekService.chatStream(system + "\n" + message,
-                        chunk -> writeChunk(chunk, outputStream)),
-                "流式响应完成", "流式处理异常");
     }
 
     /**

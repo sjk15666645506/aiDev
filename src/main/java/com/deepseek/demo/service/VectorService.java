@@ -191,6 +191,11 @@ public class VectorService implements IVectorSearchService {
     }
 
     @Override
+    public List<String> listDocChunkIds(String fileId) {
+        return qdrantClient.scrollIdsByFileId(fileId);
+    }
+
+    @Override
     public List<Map<String, Object>> listDocuments() {
         List<Map<String, Object>> points = qdrantClient.scrollAllDocPayloads();
         Map<String, Map<String, Object>> grouped = new LinkedHashMap<>();

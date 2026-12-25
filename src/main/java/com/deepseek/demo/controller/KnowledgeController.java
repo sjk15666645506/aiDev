@@ -34,6 +34,9 @@ public class KnowledgeController {
     /** 位置标签「第 N 页/章」 */
     private static final Pattern LOCATION_LABEL_PATTERN = Pattern.compile("第 (\\d+) (页|章)");
 
+    /** 增量同步 Meilisearch 的默认索引（与 Qdrant 文档集合同名） */
+    private static final String DEFAULT_MEILI_INDEX = "aiknowledge-doc";
+
     private final IVectorSearchService vectorService;
     private final FileParser fileParser;
     private final MeiliSearchService meiliSearchService;
@@ -105,7 +108,7 @@ public class KnowledgeController {
         return result;
     }
 
-    /** 删除指定文件的全部向量分片；Meilisearch 全文索引需重新同步才会移除 */
+    /** 删除指定文件的全部向量分片，并同步删除 Meilisearch 对应文档 */
     @PostMapping("/docs/delete")
     public Map<String, Object> deleteDoc(@RequestBody Map<String, String> request) {
         String filePath = request.get("filePath");
@@ -113,8 +116,10 @@ public class KnowledgeController {
             log.info("删除文档被拒绝: filePath 为空");
             return error("filePath 不能为空");
         }
+        List<String> chunkIds = vectorService.listDocChunkIds(filePath);
         vectorService.deleteDoc(filePath);
-        log.info("删除文档分片完成: filePath={}", filePath);
+        meiliSearchService.deleteDocuments(DEFAULT_MEILI_INDEX, chunkIds);
+        log.info("删除文档完成: filePath={}, chunks={}", filePath, chunkIds.size());
         Map<String, Object> result = new HashMap<>();
         result.put("deleted", filePath);
         return result;
@@ -123,7 +128,7 @@ public class KnowledgeController {
     /** 单块入库草稿：正文 + 来源位置（页/章，跨段时为起始–结束范围） */
     private record IndexChunk(String text, String location) {}
 
-    /** 分块并写入向量库：先删除该 docId 旧分片再逐块 upsert
+    /** 分块并写入 Qdrant，同时增量维护 Meilisearch（只处理本文件：删旧分片文档、写入新分片文档）
      * 解析分段带 location 时，用 NUL 标记拼入后按分块归属回填，并剥离标记避免污染向量文本 */
     private int indexContent(List<FileParser.TextSection> sections, String docId) {
         StringBuilder content = new StringBuilder();
@@ -149,7 +154,7 @@ public class KnowledgeController {
             String text = matcher.replaceAll("").replaceAll("\\n{3,}", "\n\n").strip();
             if (text.isEmpty()) continue;
             if (firstLocation == null) {
-                // 超长段/页被硬切后，后续分片不含标记，继承上一分片位置
+                // 超长段/页被硬切后的分片不含标记，继承上一分片位置
                 firstLocation = previousLocation;
                 lastLocation = previousLocation;
             } else {
@@ -158,12 +163,29 @@ public class KnowledgeController {
             drafts.add(new IndexChunk(text, formatLocation(firstLocation, lastLocation)));
         }
 
-        // 先清理该文档旧分片，避免重复入库或失败重试留下重复数据
+        // 先记录并清理该文档旧分片，避免重复入库或失败重试留下重复数据
+        List<String> oldChunkIds = vectorService.listDocChunkIds(docId);
         vectorService.deleteDoc(docId);
+
+        String fileName = docId.contains("/") ? docId.substring(docId.lastIndexOf('/') + 1) : docId;
+        List<Map<String, Object>> meiliDocs = new ArrayList<>();
         for (int i = 0; i < drafts.size(); i++) {
             IndexChunk draft = drafts.get(i);
-            vectorService.upsertDoc(UUID.randomUUID().toString(), draft.text(), docId, i, drafts.size(), draft.location());
+            String chunkId = UUID.randomUUID().toString();
+            vectorService.upsertDoc(chunkId, draft.text(), docId, i, drafts.size(), draft.location());
+            Map<String, Object> meiliDoc = new HashMap<>();
+            meiliDoc.put("id", chunkId);
+            meiliDoc.put("text", draft.text());
+            meiliDoc.put("file_path", docId);
+            meiliDoc.put("file_name", fileName);
+            meiliDoc.put("chunk_index", i);
+            meiliDoc.put("location", draft.location() == null ? "" : draft.location());
+            meiliDocs.add(meiliDoc);
         }
+
+        // 增量同步 Meilisearch：仅替换本文件的分片文档，历史其他文件不受影响
+        meiliSearchService.deleteDocuments(DEFAULT_MEILI_INDEX, oldChunkIds);
+        meiliSearchService.addDocuments(DEFAULT_MEILI_INDEX, meiliDocs);
         return drafts.size();
     }
 
@@ -254,7 +276,7 @@ public class KnowledgeController {
         return sb.toString().strip();
     }
 
-    /** 全量同步 Qdrant aiknowledge_doc → Meilisearch
+    /** 全量重建 Qdrant aiknowledge_doc → Meilisearch（修复/对账用；日常上传与删除已增量同步，无需重复调用）
      * @param request 请求体：{collection, meiliIndex, limit}
      * @return 同步结果 */
     @PostMapping("/sync/meilisearch")

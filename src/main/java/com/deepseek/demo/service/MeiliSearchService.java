@@ -74,6 +74,36 @@ public class MeiliSearchService {
         }
     }
 
+    /** 增量写入文档（按 id 覆盖更新）；失败记录日志不阻断主流程
+     * @param index 索引名称
+     * @param docs  文档列表（含 id 及其他字段） */
+    public void addDocuments(String index, List<Map<String, Object>> docs) {
+        if (docs == null || docs.isEmpty()) return;
+        String url = meiliBaseUrl + "/indexes/" + index + "/documents";
+        postIndexWrite(index, url, docs, "增量写入", docs.size());
+    }
+
+    /** 按文档 id 批量删除；失败记录日志不阻断主流程
+     * @param index 索引名称
+     * @param ids   待删除文档 id 列表 */
+    public void deleteDocuments(String index, List<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        String url = meiliBaseUrl + "/indexes/" + index + "/documents/delete-batch";
+        postIndexWrite(index, url, ids, "批量删除", ids.size());
+    }
+
+    private void postIndexWrite(String index, String url, Object payload, String action, int count) {
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            restTemplate.postForEntity(url, new HttpEntity<>(payload, headers), JsonNode.class);
+            log.info("Meilisearch[{}] {}完成: count={}", index, action, count);
+        } catch (Exception e) {
+            log.error("Meilisearch[{}] {}失败(不会自动重发，可通过重建索引修复): count={} — {}",
+                    index, action, count, e.getMessage());
+        }
+    }
+
     /** 解析 Meilisearch 响应，将 hits 转为统一格式（与 VectorService 兼容） */
     private List<Map<String, Object>> parseHits(JsonNode responseBody) {
         List<Map<String, Object>> results = new ArrayList<>();

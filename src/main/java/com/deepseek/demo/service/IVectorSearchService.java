@@ -10,6 +10,8 @@ public interface IVectorSearchService {
     List<Map<String, Object>> searchDocsWithFullContent(String question, int limit);
     void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks, String location);
     void deleteDoc(String fileId);
+    /** 获取某文档当前全部分片 id */
+    List<String> listDocChunkIds(String fileId);
     /** 已入库文档列表：按 file_path 聚合，返回 filePath/fileName/chunks */
     List<Map<String, Object>> listDocuments();
     String fetchCompleteDocContent(String fileId);

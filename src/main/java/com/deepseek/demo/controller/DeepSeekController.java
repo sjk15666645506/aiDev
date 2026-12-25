@@ -122,9 +122,10 @@ public class DeepSeekController {
     }
 
     /**
-     * 知识库搜索（纯检索，不经过 AI）—— 搜索文档库，返回原始匹配内容
+     * 召回调试（纯检索，不经过 AI）—— 返回混合检索的逐条命中分片，用于查看召回顺序与命中片段
      * 请求体: {"question": "xxx", "limit": 5}
-     * 响应: {"results": [{"text": "...", "file_name": "..."}]}
+     * 响应: {"results": [{"file_name": "...", "file_path": "...", "location": "第 3 章",
+     *        "chunk_index": 2, "score": 0.031, "text": "命中分片原文"}]}
      */
     @PostMapping("/knowledge/search")
     public Map<String, Object> knowledgeSearch(@RequestBody Map<String, Object> request) {
@@ -132,23 +133,22 @@ public class DeepSeekController {
         String question = (String) request.get("question");
         /** 返回结果条数，默认 5 */
         int limit = request.containsKey("limit") ? (int) request.get("limit") : 5;
-        log.info("收到知识库搜索请求: question={}, limit={}", StringUtils.truncate(question, 50), limit);
+        log.info("收到召回调试请求: question={}, limit={}", StringUtils.truncate(question, 50), limit);
 
         List<Map<String, Object>> rawResults = vectorService.searchDocsWithFullContent(question, limit);
-        // 合并同文件的 chunks，只保留 text 和 file_name
-        Map<String, String> merged = new LinkedHashMap<>();
-        for (Map<String, Object> r : rawResults) {
-            String fileName = (String) r.get("file_name");
-            String text = (String) r.get("text");
-            if (fileName != null && text != null) {
-                merged.merge(fileName, text, (a, b) -> a + "\n" + b);
-            }
-        }
         List<Map<String, Object>> results = new ArrayList<>();
-        for (Map.Entry<String, String> entry : merged.entrySet()) {
-            Map<String, Object> item = new HashMap<>();
-            item.put("text", entry.getValue());
-            item.put("file_name", entry.getKey());
+        for (Map<String, Object> hit : rawResults) {
+            // matched_text 是命中分片原文，text 可能已被替换为上下文扩展，调试视图优先展示命中原文
+            Object text = hit.get("matched_text");
+            if (text == null) text = hit.get("text");
+            if (text == null) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("file_name", hit.get("file_name"));
+            item.put("file_path", hit.get("file_path"));
+            item.put("location", hit.get("location"));
+            item.put("chunk_index", hit.get("chunk_index"));
+            item.put("score", hit.get("score"));
+            item.put("text", text);
             results.add(item);
         }
 

@@ -109,6 +109,8 @@ class KnowledgeControllerTest {
 
     @Test
     void shouldDeleteDocumentChunksByFilePath() throws Exception {
+        when(vectorService.listDocChunkIds("a.md")).thenReturn(List.of("id-1", "id-2"));
+
         mockMvc.perform(post("/api/knowledge/docs/delete")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("filePath", "a.md"))))
@@ -116,6 +118,7 @@ class KnowledgeControllerTest {
                 .andExpect(jsonPath("$.deleted").value("a.md"));
 
         verify(vectorService).deleteDoc("a.md");
+        verify(meiliSearchService).deleteDocuments("aiknowledge-doc", List.of("id-1", "id-2"));
     }
 
     @Test
@@ -145,6 +148,7 @@ class KnowledgeControllerTest {
         }
         MockMultipartFile file = new MockMultipartFile(
                 "file", "book.epub", "application/epub+zip", out.toByteArray());
+        when(vectorService.listDocChunkIds("book.epub")).thenReturn(List.of("old-1"));
 
         mockMvc.perform(multipart("/api/knowledge/ingest/upload").file(file))
                 .andExpect(status().isOk())
@@ -163,6 +167,21 @@ class KnowledgeControllerTest {
         assertTrue(text.contains("第一章内容"));
         assertTrue(text.contains("第二章内容"));
         assertFalse(text.contains("LOC:"));
+
+        // Meilisearch 增量同步：删旧分片文档、写入新分片文档（含 location 与文件名）
+        verify(meiliSearchService).deleteDocuments("aiknowledge-doc", List.of("old-1"));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, Object>>> meiliDocsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(meiliSearchService).addDocuments(eq("aiknowledge-doc"), meiliDocsCaptor.capture());
+        List<Map<String, Object>> meiliDocs = meiliDocsCaptor.getValue();
+        assertEquals(1, meiliDocs.size());
+        Map<String, Object> meiliDoc = meiliDocs.get(0);
+        assertNotNull(meiliDoc.get("id"));
+        assertEquals("book.epub", meiliDoc.get("file_path"));
+        assertEquals("book.epub", meiliDoc.get("file_name"));
+        assertEquals(0, meiliDoc.get("chunk_index"));
+        assertEquals("第 1–2 章", meiliDoc.get("location"));
+        assertTrue(String.valueOf(meiliDoc.get("text")).contains("第一章内容"));
     }
 
     private void putZipEntry(ZipOutputStream zip, String name, String content) throws IOException {

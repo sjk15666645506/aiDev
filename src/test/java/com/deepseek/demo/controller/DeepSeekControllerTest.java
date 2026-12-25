@@ -158,4 +158,27 @@ class DeepSeekControllerTest {
         assertEquals("{\"reply\":\"K\"}", lines[2]);
         assertEquals("{\"done\":true}", lines[3]);
     }
+
+    @Test
+    void knowledgeSearch_ShouldReturnPerHitMetadataWithoutMerging() throws Exception {
+        when(vectorService.searchDocsWithFullContent("巴芒演义", 5)).thenReturn(List.of(
+                Map.of("file_name", "book.epub", "file_path", "book.epub", "location", "第 2 章",
+                        "chunk_index", 5, "score", 0.031, "matched_text", "命中片段A", "text", "扩展上下文A"),
+                Map.of("file_name", "book.epub", "file_path", "book.epub", "location", "第 8 章",
+                        "chunk_index", 22, "score", 0.024, "matched_text", "命中片段B", "text", "扩展上下文B")));
+
+        mockMvc.perform(post("/api/chat/knowledge/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"巴芒演义\",\"limit\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results.length()").value(2))
+                .andExpect(jsonPath("$.results[0].file_name").value("book.epub"))
+                .andExpect(jsonPath("$.results[0].file_path").value("book.epub"))
+                .andExpect(jsonPath("$.results[0].location").value("第 2 章"))
+                .andExpect(jsonPath("$.results[0].chunk_index").value(5))
+                .andExpect(jsonPath("$.results[0].score").value(0.031))
+                .andExpect(jsonPath("$.results[0].text").value("命中片段A"))
+                .andExpect(jsonPath("$.results[1].location").value("第 8 章"))
+                .andExpect(jsonPath("$.results[1].text").value("命中片段B"));
+    }
 }

@@ -13,6 +13,7 @@ import org.springframework.web.client.RestTemplate;
 
 import jakarta.annotation.PostConstruct;
 import java.util.*;
+import java.util.function.Consumer;
 
 @Component
 public class QdrantClient {
@@ -235,19 +236,32 @@ public class QdrantClient {
 
     // ── Delete by file (filter) ──
 
+    /** 按 file_path 过滤分页获取该文档全部分片 id，供增量清理 Meilisearch 使用
+     * @param fileId 文档 ID（payload.file_path）
+     * @return 分片 id 列表 */
+    public List<String> scrollIdsByFileId(String fileId) {
+        String url = qdrantUrl("/collections/" + docCollection + "/points/scroll");
+        List<String> ids = new ArrayList<>();
+        Map<String, Object> baseBody = new HashMap<>();
+        baseBody.put("filter", pathMatchFilter(fileId));
+        baseBody.put("limit", 256);
+        baseBody.put("with_payload", false);
+        baseBody.put("with_vectors", false);
+
+        try {
+            scrollAllPoints(url, baseBody, pt -> ids.add(pt.path("id").asText()));
+        } catch (Exception e) {
+            log.warn("查询文档分片 id 失败: fileId={} — {}", StringUtils.truncate(fileId, 80), e.getMessage());
+        }
+        return ids;
+    }
+
     /** 按文档路径删除该文档的所有分片点，避免重复入库或失败重试产生重复数据 */
     public void deleteByFileId(String fileId) {
         String url = qdrantUrl("/collections/" + docCollection + "/points/delete");
 
-        Map<String, Object> match = new HashMap<>();
-        match.put("key", "file_path");
-        Map<String, Object> value = new HashMap<>();
-        value.put("value", fileId);
-        match.put("match", value);
-        Map<String, Object> filter = new HashMap<>();
-        filter.put("must", Collections.singletonList(match));
         Map<String, Object> body = new HashMap<>();
-        body.put("filter", filter);
+        body.put("filter", pathMatchFilter(fileId));
 
         try {
             postJson(url, body);
@@ -255,6 +269,32 @@ public class QdrantClient {
         } catch (Exception e) {
             log.warn("删除文档旧分片失败(非致命): fileId={} — {}",
                     StringUtils.truncate(fileId, 80), e.getMessage());
+        }
+    }
+
+    private Map<String, Object> pathMatchFilter(String fileId) {
+        Map<String, Object> match = new HashMap<>();
+        match.put("key", "file_path");
+        Map<String, Object> value = new HashMap<>();
+        value.put("value", fileId);
+        match.put("match", value);
+        Map<String, Object> filter = new HashMap<>();
+        filter.put("must", Collections.singletonList(match));
+        return filter;
+    }
+
+    private void scrollAllPoints(String url, Map<String, Object> baseBody,
+                                 Consumer<JsonNode> pointConsumer) throws Exception {
+        JsonNode nextOffset = null;
+        while (true) {
+            Map<String, Object> body = new HashMap<>(baseBody);
+            if (nextOffset != null) body.put("offset", nextOffset);
+            JsonNode resp = postJson(url, body).path("result");
+            JsonNode points = resp.path("points");
+            if (!points.isArray() || points.size() == 0) break;
+            points.forEach(pointConsumer);
+            nextOffset = resp.path("next_page_offset");
+            if (nextOffset.isMissingNode() || nextOffset.isNull()) break;
         }
     }
 
@@ -378,29 +418,20 @@ public class QdrantClient {
     public List<Map<String, Object>> scrollAllDocPayloads() {
         String url = qdrantUrl("/collections/" + docCollection + "/points/scroll");
         List<Map<String, Object>> result = new ArrayList<>();
-        JsonNode nextOffset = null;
+        Map<String, Object> baseBody = new HashMap<>();
+        baseBody.put("limit", 256);
+        baseBody.put("with_payload", true);
+        baseBody.put("with_vectors", false);
         try {
-            while (true) {
-                Map<String, Object> body = new HashMap<>();
-                body.put("limit", 256);
-                body.put("with_payload", true);
-                body.put("with_vectors", false);
-                if (nextOffset != null) body.put("offset", nextOffset);
-                JsonNode resp = postJson(url, body).path("result");
-                JsonNode points = resp.path("points");
-                if (!points.isArray() || points.size() == 0) break;
-                for (JsonNode pt : points) {
-                    JsonNode pl = pt.path("payload");
-                    String filePath = extractPayloadField(pl, "file_path", "filePath");
-                    String fileName = extractPayloadField(pl, "file_name", "fileName");
-                    Map<String, Object> item = new HashMap<>();
-                    item.put("file_path", filePath == null ? "" : filePath);
-                    item.put("file_name", fileName == null ? "" : fileName);
-                    result.add(item);
-                }
-                nextOffset = resp.path("next_page_offset");
-                if (nextOffset.isMissingNode() || nextOffset.isNull()) break;
-            }
+            scrollAllPoints(url, baseBody, pt -> {
+                JsonNode pl = pt.path("payload");
+                String filePath = extractPayloadField(pl, "file_path", "filePath");
+                String fileName = extractPayloadField(pl, "file_name", "fileName");
+                Map<String, Object> item = new HashMap<>();
+                item.put("file_path", filePath == null ? "" : filePath);
+                item.put("file_name", fileName == null ? "" : fileName);
+                result.add(item);
+            });
         } catch (Exception e) {
             log.warn("读取文档列表失败: {}", e.getMessage());
         }

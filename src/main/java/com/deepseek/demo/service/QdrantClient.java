@@ -153,6 +153,8 @@ public class QdrantClient {
                     if (fileName != null) item.put("file_name", fileName);
                     if (payload.has("chunk_index")) item.put("chunk_index", payload.get("chunk_index").asInt(0));
                     if (payload.has("total_chunks")) item.put("total_chunks", payload.get("total_chunks").asInt(0));
+                    String location = extractPayloadField(payload, "location");
+                    if (location != null && !location.isEmpty()) item.put("location", location);
 
                     results.add(item);
                 }
@@ -259,7 +261,7 @@ public class QdrantClient {
     // ── Upsert (HTTP — QdrantEmbeddingStore 不支持自定义 ID + payload) ──
 
     public void upsert(String id, float[] vector, String text, String fileId,
-                       int chunkIndex, int totalChunks) {
+                       int chunkIndex, int totalChunks, String location) {
         if (vector == null || vector.length == 0) {
             log.warn("跳过空向量 upsert: id={}", StringUtils.truncate(id, 50));
             return;
@@ -274,6 +276,9 @@ public class QdrantClient {
         if (fileId != null) {
             int idx = fileId.lastIndexOf('/');
             payload.put("file_name", idx >= 0 ? fileId.substring(idx + 1) : fileId);
+        }
+        if (location != null && !location.isEmpty()) {
+            payload.put("location", location);
         }
 
         Map<String, Object> point = new HashMap<>();
@@ -364,6 +369,42 @@ public class QdrantClient {
             if (text != null) full.append(text).append('\n');
         }
         return full.toString().strip();
+    }
+
+    // ── List documents ──
+
+    /** 分页滚动读取文档集全部分片的 file_path/file_name
+     * @return 分片列表，每项含 file_path/file_name */
+    public List<Map<String, Object>> scrollAllDocPayloads() {
+        String url = qdrantUrl("/collections/" + docCollection + "/points/scroll");
+        List<Map<String, Object>> result = new ArrayList<>();
+        JsonNode nextOffset = null;
+        try {
+            while (true) {
+                Map<String, Object> body = new HashMap<>();
+                body.put("limit", 256);
+                body.put("with_payload", true);
+                body.put("with_vectors", false);
+                if (nextOffset != null) body.put("offset", nextOffset);
+                JsonNode resp = postJson(url, body).path("result");
+                JsonNode points = resp.path("points");
+                if (!points.isArray() || points.size() == 0) break;
+                for (JsonNode pt : points) {
+                    JsonNode pl = pt.path("payload");
+                    String filePath = extractPayloadField(pl, "file_path", "filePath");
+                    String fileName = extractPayloadField(pl, "file_name", "fileName");
+                    Map<String, Object> item = new HashMap<>();
+                    item.put("file_path", filePath == null ? "" : filePath);
+                    item.put("file_name", fileName == null ? "" : fileName);
+                    result.add(item);
+                }
+                nextOffset = resp.path("next_page_offset");
+                if (nextOffset.isMissingNode() || nextOffset.isNull()) break;
+            }
+        } catch (Exception e) {
+            log.warn("读取文档列表失败: {}", e.getMessage());
+        }
+        return result;
     }
 
     // ── Payload parsing ──

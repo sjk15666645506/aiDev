@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -15,6 +16,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/knowledge")
@@ -25,6 +28,11 @@ public class KnowledgeController {
     /** 文档分片：按段落分割以保持语义完整 */
     private static final int CHUNK_SIZE_DOCS = 1500;
     private static final int CHUNK_OVERLAP_DOCS = 300;
+
+    /** 分段位置标记：拼接解析分段时插入，分块后据此回填 location 并从入库文本中移除（正文不会出现 NUL） */
+    private static final Pattern LOCATION_MARKER_PATTERN = Pattern.compile("\0LOC:(.*?)\0");
+    /** 位置标签「第 N 页/章」 */
+    private static final Pattern LOCATION_LABEL_PATTERN = Pattern.compile("第 (\\d+) (页|章)");
 
     private final IVectorSearchService vectorService;
     private final FileParser fileParser;
@@ -42,44 +50,135 @@ public class KnowledgeController {
     }
 
     /**
-     * 索引通用文档到文档库（aiknowledge_doc）—— 自动解析文本后按段落分块存储
-     * 请求体: {"path": "/绝对路径/到/文档", "docId": "自定义ID（可选，默认使用文件路径）"}
-     * 支持格式: .docx .pdf .pptx .xlsx .xls .txt .md .csv .json .xml .yml .yaml .properties .html .css
+     * 上传文件内容并索引到文档库（aiknowledge_doc）—— 供浏览器直接上传
+     * 请求: multipart/form-data，字段名 file
+     * 支持格式: .docx .pdf .pptx .xlsx .xls .epub .txt .md .csv .json .xml .yml .yaml .properties .html .css
      * 排除: 图片（走 Python ingestion-pipeline/ingest.py）；扫描版 PDF 无文字层，提取结果为空
      * 分片策略: 按段落分割，每片包含完整段落（~1500字），overlap ~300字
-     * 搜索时自动按上下文窗口（匹配 chunk 前后各2个）组装内容交给 AI
+     * docId 使用原文件名，重复上传同名文件会替换旧分片
      */
-    @PostMapping("/ingest/doc")
-    public Map<String, Object> ingestDoc(@RequestBody Map<String, String> request) throws IOException {
-        /** 待索引文件的绝对路径 */
-        String filePath = request.get("path");
+    @PostMapping("/ingest/upload")
+    public Map<String, Object> ingestUpload(@RequestParam("file") MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            log.info("上传文档被拒绝: 文件为空");
+            return error("文件不能为空");
+        }
+        String originalName = file.getOriginalFilename();
+        if (originalName == null || originalName.isBlank()) {
+            log.info("上传文档被拒绝: 文件名为空");
+            return error("文件名不能为空");
+        }
+        int dot = originalName.lastIndexOf('.');
+        String suffix = dot > -1 ? originalName.substring(dot) : "";
+        Path tempFile = Files.createTempFile("aidev-upload-", suffix);
+        try {
+            file.transferTo(tempFile);
+            List<FileParser.TextSection> sections;
+            try {
+                sections = fileParser.extractSections(tempFile);
+            } catch (IOException e) {
+                log.info("上传文档解析失败: file={}, reason={}", originalName, e.getMessage());
+                return error("文件解析失败: " + e.getMessage());
+            }
+            boolean hasText = sections.stream().anyMatch(s -> s.text() != null && !s.text().isBlank());
+            if (!hasText) {
+                log.info("上传文档被拒绝: 文件内容为空, file={}", originalName);
+                return error("文件内容为空: " + originalName);
+            }
+            int chunks = indexContent(sections, originalName);
+            Map<String, Object> result = new HashMap<>();
+            result.put("chunks", chunks);
+            result.put("file", originalName);
+            return result;
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
+    }
+
+    /** 已入库文档列表（按文件聚合分片数） */
+    @GetMapping("/docs")
+    public Map<String, Object> listDocs() {
+        List<Map<String, Object>> documents = vectorService.listDocuments();
+        log.info("查询已入库文档列表完成: 文件数={}", documents.size());
+        Map<String, Object> result = new HashMap<>();
+        result.put("documents", documents);
+        return result;
+    }
+
+    /** 删除指定文件的全部向量分片；Meilisearch 全文索引需重新同步才会移除 */
+    @PostMapping("/docs/delete")
+    public Map<String, Object> deleteDoc(@RequestBody Map<String, String> request) {
+        String filePath = request.get("filePath");
         if (filePath == null || filePath.isEmpty()) {
-            return error("path 不能为空");
+            log.info("删除文档被拒绝: filePath 为空");
+            return error("filePath 不能为空");
+        }
+        vectorService.deleteDoc(filePath);
+        log.info("删除文档分片完成: filePath={}", filePath);
+        Map<String, Object> result = new HashMap<>();
+        result.put("deleted", filePath);
+        return result;
+    }
+
+    /** 单块入库草稿：正文 + 来源位置（页/章，跨段时为起始–结束范围） */
+    private record IndexChunk(String text, String location) {}
+
+    /** 分块并写入向量库：先删除该 docId 旧分片再逐块 upsert
+     * 解析分段带 location 时，用 NUL 标记拼入后按分块归属回填，并剥离标记避免污染向量文本 */
+    private int indexContent(List<FileParser.TextSection> sections, String docId) {
+        StringBuilder content = new StringBuilder();
+        for (FileParser.TextSection section : sections) {
+            if (section.text() == null || section.text().isBlank()) continue;
+            if (content.length() > 0) content.append("\n\n");
+            if (section.location() != null && !section.location().isBlank()) {
+                content.append('\0').append("LOC:").append(section.location()).append('\0').append('\n');
+            }
+            content.append(section.text());
         }
 
-        Path path = Path.of(filePath);
-        if (!Files.exists(path) || !Files.isRegularFile(path)) {
-            return error("文件不存在: " + filePath);
+        List<IndexChunk> drafts = new ArrayList<>();
+        String previousLocation = null;
+        for (String rawChunk : chunkDocText(content.toString())) {
+            Matcher matcher = LOCATION_MARKER_PATTERN.matcher(rawChunk);
+            String firstLocation = null;
+            String lastLocation = null;
+            while (matcher.find()) {
+                if (firstLocation == null) firstLocation = matcher.group(1);
+                lastLocation = matcher.group(1);
+            }
+            String text = matcher.replaceAll("").replaceAll("\\n{3,}", "\n\n").strip();
+            if (text.isEmpty()) continue;
+            if (firstLocation == null) {
+                // 超长段/页被硬切后，后续分片不含标记，继承上一分片位置
+                firstLocation = previousLocation;
+                lastLocation = previousLocation;
+            } else {
+                previousLocation = lastLocation;
+            }
+            drafts.add(new IndexChunk(text, formatLocation(firstLocation, lastLocation)));
         }
 
-        String content = fileParser.extractText(path);
-        if (content.isBlank()) {
-            return error("文件内容为空: " + filePath);
-        }
-
-        List<String> chunks = chunkDocText(content);
-        /** 自定义文档 ID，默认使用文件路径 */
-        String docId = request.getOrDefault("docId", filePath);
         // 先清理该文档旧分片，避免重复入库或失败重试留下重复数据
         vectorService.deleteDoc(docId);
-        for (int i = 0; i < chunks.size(); i++) {
-            vectorService.upsertDoc(UUID.randomUUID().toString(), chunks.get(i), docId, i, chunks.size());
+        for (int i = 0; i < drafts.size(); i++) {
+            IndexChunk draft = drafts.get(i);
+            vectorService.upsertDoc(UUID.randomUUID().toString(), draft.text(), docId, i, drafts.size(), draft.location());
         }
+        return drafts.size();
+    }
 
-        Map<String, Object> result = new HashMap<>();
-        result.put("chunks", chunks.size());
-        result.put("file", filePath);
-        return result;
+    /** 合并跨段位置：同单位且递增则显示范围（如「第 12–14 页」），否则取起始位置 */
+    private String formatLocation(String start, String end) {
+        if (start == null) return null;
+        if (end == null || start.equals(end)) return start;
+        Matcher startMatcher = LOCATION_LABEL_PATTERN.matcher(start);
+        Matcher endMatcher = LOCATION_LABEL_PATTERN.matcher(end);
+        if (startMatcher.matches() && endMatcher.matches()
+                && startMatcher.group(2).equals(endMatcher.group(2))
+                && Integer.parseInt(endMatcher.group(1)) > Integer.parseInt(startMatcher.group(1))) {
+            return "第 " + startMatcher.group(1) + "–" + endMatcher.group(1) + " " + startMatcher.group(2);
+        }
+        return start;
     }
 
     /** 将文档文本按段落分块，每块包含完整段落
@@ -180,6 +279,8 @@ public class KnowledgeController {
             headers.setContentType(MediaType.APPLICATION_JSON);
 
             int totalSynced = 0;
+            // 同步计数按分片统计，同时按 file_path 去重统计文件数供前端展示
+            Set<String> syncedFiles = new HashSet<>();
             JsonNode nextOffset = null;
 
             do {
@@ -204,8 +305,13 @@ public class KnowledgeController {
                     Map<String, Object> doc = new HashMap<>();
                     doc.put("id", pt.path("id").asText());
                     doc.put("text", payloadText(pl, "text", "content"));
-                    doc.put("file_path", payloadText(pl, "file_path", "filePath"));
+                    String filePath = payloadText(pl, "file_path", "filePath");
+                    doc.put("file_path", filePath);
+                    if (!filePath.isEmpty()) {
+                        syncedFiles.add(filePath);
+                    }
                     doc.put("file_name", payloadText(pl, "file_name", "fileName"));
+                    doc.put("location", pl.path("location").asText(""));
                     doc.put("chunk_index", payloadInt(pl, "chunk_index", "chunkIndex"));
                     doc.put("file_type", pl.path("file_type").asText(""));
                     doc.put("file_hash", pl.path("file_hash").asText(""));
@@ -225,6 +331,7 @@ public class KnowledgeController {
             Map<String, Object> result = new HashMap<>();
             result.put("sync", collection);
             result.put("documents", totalSynced);
+            result.put("files", syncedFiles.size());
             result.put("meiliIndex", meiliIndex);
             return result;
         } catch (Exception e) {

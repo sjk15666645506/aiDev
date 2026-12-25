@@ -8,8 +8,10 @@ public interface IVectorSearchService {
     List<Map<String, Object>> searchHybrid(String question, int limit, String collection, String vectorName);
     List<Map<String, Object>> searchDocs(String question, int limit);
     List<Map<String, Object>> searchDocsWithFullContent(String question, int limit);
-    void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks);
+    void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks, String location);
     void deleteDoc(String fileId);
+    /** 已入库文档列表：按 file_path 聚合，返回 filePath/fileName/chunks */
+    List<Map<String, Object>> listDocuments();
     String fetchCompleteDocContent(String fileId);
     int getQdrantPort();
 

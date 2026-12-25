@@ -109,6 +109,7 @@ public class GeneralRagService {
             source.put("file_name", ctx.get("file_name"));
             source.put("file_path", ctx.get("file_path"));
             source.put("chunk_index", ctx.get("chunk_index"));
+            source.put("location", ctx.get("location"));
             source.put("score", ctx.get("score"));
             sources.add(source);
         }

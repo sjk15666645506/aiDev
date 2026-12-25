@@ -52,7 +52,7 @@ public class MeiliSearchService {
             body.put("limit", limit);
             body.put("attributesToRetrieve", new String[]{
                     "id", "text", "file_path", "file_name", "chunk_index",
-                    "file_type", "file_hash"
+                    "location", "file_type", "file_hash"
             });
 
             HttpHeaders headers = new HttpHeaders();
@@ -91,6 +91,8 @@ public class MeiliSearchService {
             String fileName = hit.path("file_name").asText("");
             if (!fileName.isEmpty()) item.put("file_name", fileName);
             if (hit.has("chunk_index")) item.put("chunk_index", hit.get("chunk_index").asInt());
+            String location = hit.path("location").asText("");
+            if (!location.isEmpty()) item.put("location", location);
             if (hit.has("file_type")) item.put("file_type", hit.get("file_type").asText());
             results.add(item);
             rank++;

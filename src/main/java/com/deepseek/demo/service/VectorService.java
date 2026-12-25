@@ -180,14 +180,34 @@ public class VectorService implements IVectorSearchService {
     //  Upsert
     // ═══════════════════════════════════════════
 
-    public void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks) {
+    public void upsertDoc(String id, String text, String fileId, int chunkIndex, int totalChunks, String location) {
         float[] vector = embeddingClient.embed(text);
-        qdrantClient.upsert(id, vector, text, fileId, chunkIndex, totalChunks);
+        qdrantClient.upsert(id, vector, text, fileId, chunkIndex, totalChunks, location);
     }
 
     @Override
     public void deleteDoc(String fileId) {
         qdrantClient.deleteByFileId(fileId);
+    }
+
+    @Override
+    public List<Map<String, Object>> listDocuments() {
+        List<Map<String, Object>> points = qdrantClient.scrollAllDocPayloads();
+        Map<String, Map<String, Object>> grouped = new LinkedHashMap<>();
+        for (Map<String, Object> point : points) {
+            String filePath = (String) point.getOrDefault("file_path", "");
+            if (filePath.isEmpty()) continue;
+            Map<String, Object> doc = grouped.computeIfAbsent(filePath, key -> {
+                String fileName = (String) point.getOrDefault("file_name", "");
+                Map<String, Object> item = new HashMap<>();
+                item.put("filePath", key);
+                item.put("fileName", fileName.isEmpty() ? key : fileName);
+                item.put("chunks", 0);
+                return item;
+            });
+            doc.put("chunks", (Integer) doc.get("chunks") + 1);
+        }
+        return new ArrayList<>(grouped.values());
     }
 
     // ═══════════════════════════════════════════

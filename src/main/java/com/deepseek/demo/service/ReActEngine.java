@@ -11,7 +11,6 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
-import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.response.ChatResponse;
@@ -100,6 +99,7 @@ public class ReActEngine {
             messages.add(aiMessage);
 
             if (toolCalls == null || toolCalls.isEmpty()) {
+                conversationStore.saveMessages(conversationId, messages);
                 conversationStore.clearCheckpoint(conversationId);
                 String content = aiMessage.text();
                 log.info("LLM 未调用工具，直接返回文本: {}", content != null ? StringUtils.truncate(content, 80) : "空");
@@ -110,78 +110,78 @@ public class ReActEngine {
                 return createPlanConfirmation(conversationId, messages, toolCalls);
             }
 
-            // ——已确认计划，逐个执行——
-            List<Map<String, Object>> approvedPlan = conversationStore.getApprovedPlan(conversationId);
-            int skippedCount = 0;
-            String lastUserMessage = messages.stream()
-                    .filter(m -> m instanceof UserMessage)
-                    .map(m -> ((UserMessage) m).singleText())
-                    .reduce((first, second) -> second)
-                    .orElse("");
-
-            for (int t = 0; t < toolCalls.size(); t++) {
-                ToolExecutionRequest tc = toolCalls.get(t);
-                String toolName = tc.name();
-
-                if (approvedPlan != null && !isInApprovedPlan(toolName, approvedPlan)) {
-                    log.warn("工具不在已批准计划中，跳过: tool={}", toolName);
-                    skippedCount++;
-                    messages.add(SystemMessage.from(
-                            "操作 \"" + toolName + "\" 不在已批准计划中，已跳过。"));
-                    continue;
-                }
-
-                ToolMeta meta;
-                try {
-                    meta = toolRegistry.getTool(toolName);
-                } catch (IllegalArgumentException e) {
-                    log.warn("工具不存在，跳过: tool={}", toolName);
-                    skippedCount++;
-                    messages.add(SystemMessage.from(
-                            "工具 \"" + toolName + "\" 不存在，已跳过。"));
-                    continue;
-                }
-
-                // CapabilityGuard 校验
-                CapabilityGuard.Result guardResult = capabilityGuard.validate(lastUserMessage, meta);
-                if (!guardResult.isPassed()) {
-                    log.warn("能力校验不通过: tool={}, reason={}", toolName, guardResult.getReason());
-                    skippedCount++;
-                    messages.add(SystemMessage.from(
-                            "你选择的工具 [" + toolName + "] 可能不适用于当前请求。请选择其他工具。"));
-                    continue;
-                }
-
-                frequencyTracker.recordCall(toolName);
-
-                if (meta.getAction() == ActionType.WRITE
-                        && !toolRegistry.isAutoConfirm(meta.getName())) {
-                    List<ToolExecutionRequest> remaining = toolCalls.subList(t + 1, toolCalls.size());
-                    log.info("二次确认: tool={}, remaining={}", toolName, remaining.size());
-                    return createExecConfirmation(conversationId, messages, tc, remaining);
-                }
-
-                try {
-                    String result = toolRegistry.execute(tc);
-                    messages.add(ToolExecutionResultMessage.from(tc, result));
-                    log.debug("工具执行成功: tool={}", toolName);
-                } catch (Exception e) {
-                    log.error("工具执行失败: tool={}", toolName, e);
-                    messages.add(new ToolExecutionResultMessage(tc.id(), toolName,
-                            AgentFallback.toolExecutionFailed(toolName, e.getMessage())));
-                    skippedCount++;
-                }
-            }
-
-            if (skippedCount == toolCalls.size() && skippedCount > 0) {
-                conversationStore.clearCheckpoint(conversationId);
-                return AgentResponse.done(AgentFallback.noSuitableTool());
-            }
+            AgentResponse execution = this.executeToolCalls(conversationId, messages, toolCalls);
+            if (execution != null) return execution;
         }
 
         log.warn("ReAct 循环达到最大迭代次数: conversationId={}", conversationId);
+        return this.complete(conversationId, messages, AgentFallback.maxIterationsReached());
+    }
+
+    AgentResponse executeToolCalls(String conversationId, List<ChatMessage> messages,
+                                   List<ToolExecutionRequest> toolCalls) {
+        List<Map<String, Object>> approvedPlan = conversationStore.getApprovedPlan(conversationId);
+        int skippedCount = 0;
+        boolean hasPriorToolResult = !messages.isEmpty() && messages.getLast() instanceof ToolExecutionResultMessage;
+        String lastUserMessage = messages.stream()
+                .filter(m -> m instanceof UserMessage)
+                .map(m -> ((UserMessage) m).singleText())
+                .reduce((first, second) -> second)
+                .orElse("");
+
+        for (int t = 0; t < toolCalls.size(); t++) {
+            ToolExecutionRequest tc = toolCalls.get(t);
+            String toolName = tc.name();
+            if (approvedPlan != null && !this.isInApprovedPlan(toolName, approvedPlan)) {
+                log.warn("工具不在已批准计划中，跳过: tool={}", toolName);
+                skippedCount++;
+                messages.add(ToolExecutionResultMessage.from(tc, "操作不在已批准计划中，已跳过。"));
+                continue;
+            }
+            ToolMeta meta;
+            try {
+                meta = toolRegistry.getTool(toolName);
+            } catch (IllegalArgumentException e) {
+                log.warn("工具不存在，跳过: tool={}", toolName);
+                skippedCount++;
+                messages.add(ToolExecutionResultMessage.from(tc, "工具不存在，已跳过。"));
+                continue;
+            }
+            CapabilityGuard.Result guardResult = capabilityGuard.validate(lastUserMessage, meta);
+            if (!guardResult.isPassed()) {
+                log.warn("能力校验不通过: tool={}, reason={}", toolName, guardResult.getReason());
+                skippedCount++;
+                messages.add(ToolExecutionResultMessage.from(tc, "工具不适用于当前请求，已跳过。"));
+                continue;
+            }
+            frequencyTracker.recordCall(toolName);
+            if (meta.getAction() == ActionType.WRITE && !toolRegistry.isAutoConfirm(meta.getName())) {
+                List<ToolExecutionRequest> remaining = toolCalls.subList(t + 1, toolCalls.size());
+                log.info("二次确认: tool={}, remaining={}", toolName, remaining.size());
+                return this.createExecConfirmation(conversationId, messages, tc, remaining);
+            }
+            try {
+                String result = toolRegistry.execute(tc);
+                messages.add(ToolExecutionResultMessage.from(tc, result));
+                log.debug("工具执行成功: tool={}", toolName);
+            } catch (Exception e) {
+                log.error("工具执行失败: tool={}", toolName, e);
+                messages.add(ToolExecutionResultMessage.from(tc,
+                        AgentFallback.toolExecutionFailed(toolName, e.getMessage())));
+                skippedCount++;
+            }
+        }
+        if (skippedCount == toolCalls.size() && skippedCount > 0 && !hasPriorToolResult) {
+            return this.complete(conversationId, messages, AgentFallback.noSuitableTool());
+        }
+        return null;
+    }
+
+    AgentResponse complete(String conversationId, List<ChatMessage> messages, String reply) {
+        messages.add(AiMessage.from(reply));
+        conversationStore.saveMessages(conversationId, messages);
         conversationStore.clearCheckpoint(conversationId);
-        return AgentResponse.done(AgentFallback.maxIterationsReached());
+        return AgentResponse.done(reply);
     }
 
     // ═══════════════════════════════════════════
@@ -213,15 +213,8 @@ public class ReActEngine {
         String confirmationId = confirmationStore.createPlanConfirmation(
                 conversationId, plan);
 
-        long readCount = 0;
-        long writeCount = 0;
-        for (Map<String, Object> item : plan) {
-            if ("READ".equals(item.get("action"))) {
-                readCount++;
-            } else if ("WRITE".equals(item.get("action"))) {
-                writeCount++;
-            }
-        }
+        long readCount = plan.stream().filter(item -> "READ".equals(item.get("action"))).count();
+        long writeCount = plan.stream().filter(item -> "WRITE".equals(item.get("action"))).count();
 
         ConfirmationPoint cp = new ConfirmationPoint();
         cp.setConfirmationId(confirmationId);
@@ -281,23 +274,4 @@ public class ReActEngine {
         return plan.stream().anyMatch(item -> toolName.equals(item.get("tool")));
     }
 
-    public String formatPlan(List<Map<String, Object>> plan) {
-        if (plan == null) return "";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < plan.size(); i++) {
-            Map<String, Object> item = plan.get(i);
-            sb.append(i + 1).append(". ");
-            sb.append("[").append(item.get("action")).append("] ");
-            sb.append(item.get("tool"));
-            if (item.get("args") instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> args = (Map<String, Object>) item.get("args");
-                if (!args.isEmpty()) {
-                    sb.append(" ").append(args);
-                }
-            }
-            sb.append("\n");
-        }
-        return sb.toString();
-    }
 }

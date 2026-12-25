@@ -12,13 +12,17 @@ qdrant:
 ollama:
   host: localhost
   port: 11434
-  model: nomic-embed-text
+  model: bge-m3
+  embed-dim: 1024
 
 meilisearch:
   host: localhost
   port: 7700
 
 spring:
+  mvc:
+    async:
+      request-timeout: 300s
   servlet:
     multipart:
       max-file-size: 50MB
@@ -44,11 +48,15 @@ store:
 
 rag:
   score-threshold: 0.01
+  chunk:
+    max-chars: 2200
+    overlap-chars: 300
   rewrite:
     enabled: true
   rerank:
     enabled: true
     top-n: 10
+    candidate-chars: 1500
   verify:
     enabled: true
 

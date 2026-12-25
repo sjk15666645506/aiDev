@@ -107,15 +107,22 @@ public class AgentService {
         log.info("确认回调: confirmationId={}, confirm={}, feedback={}",
                 confirmationId, confirm, feedback);
 
-        ConfirmationStore.ConfirmationState cp = confirmationStore.get(confirmationId);
+        ConfirmationStore.ConfirmationState snapshot = confirmationStore.get(confirmationId);
+        if (snapshot == null) {
+            return AgentResponse.error("确认点无效或已过期，请重新提问");
+        }
+        if (!Objects.equals(conversationId, snapshot.getConversationId())) {
+            log.warn("确认点不属于当前会话: confirmationId={}, conversationId={}, owner={}",
+                    confirmationId, conversationId, snapshot.getConversationId());
+            return AgentResponse.error("确认点不属于当前会话，请重新发起操作");
+        }
+        ConfirmationStore.ConfirmationState cp = confirmationStore.consume(confirmationId);
         if (cp == null) {
             return AgentResponse.error("确认点无效或已过期，请重新提问");
         }
         if (cp.isConsumed()) {
             return AgentResponse.error("该操作已处理，请勿重复确认");
         }
-        confirmationStore.consume(confirmationId);
-
         List<ChatMessage> messages = conversationStore.getMessages(conversationId);
 
         if ("plan".equals(cp.getType())) {
@@ -136,24 +143,23 @@ public class AgentService {
             conversationStore.setApprovedPlan(conversationId, cp.getPlanToolCalls());
 
             if (feedback != null && !feedback.isEmpty()) {
-                this.replaceLastAssistantMessage(messages, UserMessage.from(
-                        "操作计划已确认，但请按以下调整后执行: " + feedback));
+                this.closePendingToolCalls(messages, "用户要求调整计划，尚未执行。");
+                messages.add(UserMessage.from("操作计划已确认，但请按以下调整后执行: " + feedback));
             } else {
-                this.replaceLastAssistantMessage(messages, SystemMessage.from(
-                        "用户已确认操作计划。请严格按以下计划逐项执行，不得增删改操作。\n" +
-                        "已批准的计划:\n" + reActEngine.formatPlan(cp.getPlanToolCalls())));
+                AgentResponse execution = reActEngine.executeToolCalls(conversationId, messages, this.pendingToolCalls(messages));
+                if (execution != null) return execution;
             }
             return reActEngine.agentLoop(conversationId, messages);
 
         } else if (feedback != null && !feedback.isEmpty()) {
-            this.replaceLastAssistantMessage(messages, UserMessage.from(
-                    "请根据以下意见调整方案: " + feedback));
+            this.closePendingToolCalls(messages, "用户要求调整计划，尚未执行。");
+            messages.add(UserMessage.from("请根据以下意见调整方案: " + feedback));
             return reActEngine.agentLoop(conversationId, messages);
 
         } else {
-            conversationStore.clearCheckpoint(conversationId);
+            this.closePendingToolCalls(messages, "操作计划已被用户取消。");
             log.info("用户取消操作计划: conversationId={}", conversationId);
-            return AgentResponse.done("操作计划已被用户取消");
+            return reActEngine.complete(conversationId, messages, "操作计划已被用户取消");
         }
     }
 
@@ -162,47 +168,38 @@ public class AgentService {
                                              ConfirmationStore.ConfirmationState cp,
                                              boolean confirm, String feedback) {
         if (!confirm) {
+            this.closePendingToolCalls(messages, "操作已被用户取消。");
             if (feedback != null && !feedback.isEmpty()) {
-                this.replaceLastAssistantMessage(messages, UserMessage.from(
-                        "请按以下调整后重新执行: " + feedback));
-                appendPendingHint(messages, cp.getPendingRequests(objectMapper));
+                messages.add(UserMessage.from("请按以下调整后重新执行: " + feedback));
                 return reActEngine.agentLoop(conversationId, messages);
             }
-            conversationStore.clearCheckpoint(conversationId);
-            log.info("用户取消操作: conversationId={}, tool={}",
-                    conversationId, cp.getToolName());
-            return AgentResponse.done("操作已被用户取消");
+            log.info("用户取消操作: conversationId={}, tool={}", conversationId, cp.getToolName());
+            return reActEngine.complete(conversationId, messages, "操作已被用户取消");
         }
 
         if (feedback != null && !feedback.isEmpty()) {
-            this.replaceLastAssistantMessage(messages, UserMessage.from(
-                    "确认执行，但请按以下调整: " + feedback));
-            appendPendingHint(messages, cp.getPendingRequests(objectMapper));
+            this.closePendingToolCalls(messages, "用户要求调整参数，尚未执行。");
+            messages.add(UserMessage.from("确认执行，但请按以下调整: " + feedback));
             return reActEngine.agentLoop(conversationId, messages);
         }
 
+        ToolExecutionRequest request = ToolExecutionRequest.builder()
+                .id(cp.getToolCallId() != null ? cp.getToolCallId() : "")
+                .name(cp.getToolName() != null ? cp.getToolName() : "")
+                .arguments(cp.getToolArguments() != null ? cp.getToolArguments() : "{}")
+                .build();
         try {
-            ToolExecutionRequest request = ToolExecutionRequest.builder()
-                    .id(cp.getToolCallId() != null ? cp.getToolCallId() : "")
-                    .name(cp.getToolName() != null ? cp.getToolName() : "")
-                    .arguments(cp.getToolArguments() != null ? cp.getToolArguments() : "{}")
-                    .build();
-
             String result = toolRegistry.execute(request);
-            messages.add(new ToolExecutionResultMessage(
-                    cp.getToolCallId(), cp.getToolName(), result));
-            log.info("工具执行完成: tool={}, resultLength={}",
-                    cp.getToolName(), result.length());
-
-            appendPendingHint(messages, cp.getPendingRequests(objectMapper));
-            return reActEngine.agentLoop(conversationId, messages);
-
+            messages.add(ToolExecutionResultMessage.from(request, result));
+            log.info("工具执行完成: tool={}, resultLength={}", cp.getToolName(), result.length());
         } catch (Exception e) {
             log.error("工具执行失败: tool={}", cp.getToolName(), e);
-            messages.add(new ToolExecutionResultMessage(cp.getToolCallId(), cp.getToolName(),
+            messages.add(ToolExecutionResultMessage.from(request,
                     AgentFallback.toolExecutionFailed(cp.getToolName(), e.getMessage())));
-            return reActEngine.agentLoop(conversationId, messages);
         }
+        AgentResponse execution = reActEngine.executeToolCalls(conversationId, messages, cp.getPendingRequests(objectMapper));
+        if (execution != null) return execution;
+        return reActEngine.agentLoop(conversationId, messages);
     }
 
     // ═══════════════════════════════════════════
@@ -247,28 +244,22 @@ public class AgentService {
     //  Message Helpers
     // ═══════════════════════════════════════════
 
-    private void removeLastAssistantMessage(List<ChatMessage> messages) {
+    private List<ToolExecutionRequest> pendingToolCalls(List<ChatMessage> messages) {
+        Set<String> completed = new HashSet<>();
         for (int i = messages.size() - 1; i >= 0; i--) {
-            if (messages.get(i) instanceof AiMessage) {
-                messages.remove(i);
-                return;
+            ChatMessage message = messages.get(i);
+            if (message instanceof ToolExecutionResultMessage result) completed.add(result.id());
+            if (message instanceof AiMessage ai) {
+                if (!ai.hasToolExecutionRequests()) return List.of();
+                return ai.toolExecutionRequests().stream().filter(request -> !completed.contains(request.id())).toList();
             }
         }
+        return List.of();
     }
 
-    private void replaceLastAssistantMessage(List<ChatMessage> messages, ChatMessage message) {
-        this.removeLastAssistantMessage(messages);
-        messages.add(message);
-    }
-
-    private void appendPendingHint(List<ChatMessage> messages,
-                                    List<ToolExecutionRequest> pendingRequests) {
-        if (pendingRequests != null && !pendingRequests.isEmpty()) {
-            StringBuilder sb = new StringBuilder("上一步已完成。你还需继续执行以下操作:\n");
-            for (int i = 0; i < pendingRequests.size(); i++) {
-                sb.append(i + 1).append(". ").append(pendingRequests.get(i).name()).append("\n");
-            }
-            messages.add(SystemMessage.from(sb.toString()));
+    private void closePendingToolCalls(List<ChatMessage> messages, String result) {
+        for (ToolExecutionRequest request : this.pendingToolCalls(messages)) {
+            messages.add(ToolExecutionResultMessage.from(request, result));
         }
     }
 }

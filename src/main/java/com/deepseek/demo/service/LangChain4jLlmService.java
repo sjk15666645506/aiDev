@@ -1,5 +1,6 @@
 package com.deepseek.demo.service;
 
+import com.deepseek.demo.store.LocalCache;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -38,7 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 @Service
@@ -54,7 +55,10 @@ public class LangChain4jLlmService implements ILlmService {
     private final String apiKey;
     private final String baseUrl;
     private final String modelName;
-    private final Map<String, List<String>> reasoningContentCache = new ConcurrentHashMap<>();
+    private static final int REASONING_CACHE_CAPACITY = 1000;
+    private static final long REASONING_CACHE_TTL_MINUTES = 30;
+    private final LocalCache<String, List<String>> reasoningContentCache =
+            new LocalCache<>(REASONING_CACHE_CAPACITY, REASONING_CACHE_TTL_MINUTES, TimeUnit.MINUTES);
 
     public LangChain4jLlmService(
             @Value("${deepseek.api-key}") String apiKey,
@@ -149,8 +153,7 @@ public class LangChain4jLlmService implements ILlmService {
             // Store reasoning_content per conversation
             String reasoningContent = (String) message.get("reasoning_content");
             if (conversationId != null) {
-                reasoningContentCache.computeIfAbsent(conversationId, k -> new ArrayList<>())
-                        .add(reasoningContent != null ? reasoningContent : "");
+                this.recordReasoning(conversationId, reasoningContent);
             }
 
             AiMessage aiMessage = parseResponseMessage(message);
@@ -185,7 +188,7 @@ public class LangChain4jLlmService implements ILlmService {
             if (msg instanceof AiMessage) {
                 String conversationId = LlmContext.getConversationId();
                 if (conversationId != null) {
-                    List<String> reasoningList = reasoningContentCache.get(conversationId);
+                    List<String> reasoningList = this.reasoningContentCache.get(conversationId);
                     if (reasoningList != null && aiIndex < reasoningList.size()) {
                         String rc = reasoningList.get(aiIndex);
                         if (rc != null && !rc.isEmpty()) {
@@ -379,6 +382,15 @@ public class LangChain4jLlmService implements ILlmService {
         } catch (Exception e) {
             log.error("流式请求异常", e);
             throw new RuntimeException("流式请求失败", e);
+        }
+    }
+
+    private void recordReasoning(String conversationId, String reasoningContent) {
+        synchronized (this.reasoningContentCache) {
+            List<String> reasoningList = this.reasoningContentCache.get(conversationId);
+            List<String> updated = reasoningList != null ? new ArrayList<>(reasoningList) : new ArrayList<>();
+            updated.add(reasoningContent != null ? reasoningContent : "");
+            this.reasoningContentCache.put(conversationId, updated);
         }
     }
 

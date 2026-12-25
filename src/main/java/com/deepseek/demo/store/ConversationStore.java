@@ -26,7 +26,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Component
@@ -43,10 +42,11 @@ public class ConversationStore implements IConversationStore {
     private final LocalCache<String, ConversationState> localCache;
     private volatile boolean redisDegraded = false;
 
-    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+    private static final int LOCK_STRIPES = 64;
+    private final Object[] locks = new Object[LOCK_STRIPES];
 
     private Object lockFor(String conversationId) {
-        return locks.computeIfAbsent(conversationId, k -> new Object());
+        return locks[Math.floorMod(conversationId.hashCode(), locks.length)];
     }
 
     public ConversationStore(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper,
@@ -54,6 +54,7 @@ public class ConversationStore implements IConversationStore {
                               @Value("${store.conversation.local-cache.ttl-minutes:30}") int ttlMinutes) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
+        for (int i = 0; i < locks.length; i++) locks[i] = new Object();
         this.localCache = new LocalCache<>(maxCapacity, ttlMinutes, TimeUnit.MINUTES);
     }
 

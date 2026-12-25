@@ -65,8 +65,15 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
     /** 指数退避初始延迟（毫秒） */
     private final long backoffInitialMs;
 
-    /** 工具执行线程池（共享，避免每次调用创建新线程） */
-    private final ExecutorService toolExecutor = Executors.newCachedThreadPool();
+    private static final int TOOL_POOL_SIZE = 16;
+    private static final int TOOL_QUEUE_CAPACITY = 64;
+
+    /** 工具执行线程池（固定线程 + 有界队列，避免超时任务持续占用线程） */
+    private final ExecutorService toolExecutor = new ThreadPoolExecutor(
+            TOOL_POOL_SIZE, TOOL_POOL_SIZE, 0L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(TOOL_QUEUE_CAPACITY),
+            r -> new Thread(r, "tool-executor"),
+            new ThreadPoolExecutor.AbortPolicy());
 
     /**
      * 构造 ToolRegistry
@@ -385,7 +392,8 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
     /**
      * 带指数退避重试的工具执行。
      * <p>
-     * 仅在超时（TimeoutException）时重试，非可重试异常直接抛出。
+     * 仅在超时（TimeoutException）时重试，非可重试异常直接抛出；WRITE 工具超时不重试，
+     * 避免一次确认触发多次写调用。超时会尽力取消仍在执行的任务。
      * 每次重试间隔 = backoffInitialMs * 2^(attempt-1) + 随机抖动(±25%)。
      *
      * @param meta       工具元数据
@@ -394,15 +402,16 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
      * @return 执行结果字符串
      */
     private String executeWithRetry(ToolMeta meta, Object[] methodArgs, String toolName) {
+        int retries = meta.getAction() == ActionType.WRITE ? 0 : maxRetries;
         int attempt = 0;
 
-        while (attempt <= maxRetries) {
+        while (attempt <= retries) {
             if (attempt > 0) {
                 // 指数退避：base * 2^(attempt-1) + jitter ±25%
                 long delay = (long) (backoffInitialMs * Math.pow(2, attempt - 1));
                 delay += (long) (delay * (Math.random() - 0.5) * 0.5);
                 log.warn("重试工具: name={}, attempt={}/{}, delay={}ms",
-                        toolName, attempt, maxRetries, delay);
+                        toolName, attempt, retries, delay);
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException ie) {
@@ -412,14 +421,21 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
             }
 
             attempt++;
+            Future<Object> future;
             try {
-                Future<Object> future = toolExecutor.submit(() ->
+                future = toolExecutor.submit(() ->
                         meta.getMethod().invoke(meta.getBean(), methodArgs));
+            } catch (RejectedExecutionException e) {
+                log.warn("工具执行线程池繁忙: name={}", toolName);
+                throw new RuntimeException("工具执行繁忙，请稍后重试: " + toolName);
+            }
+            try {
                 Object result = future.get(defaultTimeoutSeconds, TimeUnit.SECONDS);
                 return result != null ? result.toString() : "";
             } catch (TimeoutException e) {
+                future.cancel(true);
                 log.warn("工具执行超时: name={}, timeout={}s, attempt={}/{}",
-                        toolName, defaultTimeoutSeconds, attempt, maxRetries + 1);
+                        toolName, defaultTimeoutSeconds, attempt, retries + 1);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause();
                 log.error("工具执行异常(不可重试): name={}, error={}",
@@ -433,7 +449,7 @@ public class ToolRegistry implements IToolRegistry, ApplicationContextAware, App
         }
 
         // 重试耗尽，抛出原始超时异常
-        throw new RuntimeException("工具执行超时(已重试" + maxRetries + "次): " + toolName);
+        throw new RuntimeException("工具执行超时(已重试" + retries + "次): " + toolName);
     }
 
     @PreDestroy

@@ -11,7 +11,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-class DomainRouterTest {
+class DomainRouterTest extends com.deepseek.demo.util.IsolatedRedisTest {
 
     @MockitoBean
     private ILlmService deepSeekService;

@@ -4,12 +4,14 @@ import com.deepseek.demo.annotation.ActionType;
 import com.deepseek.demo.dto.AgentResponse;
 import com.deepseek.demo.store.ConfirmationStore;
 import com.deepseek.demo.store.ConversationStore;
+import com.deepseek.demo.util.IsolatedRedisTest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import org.junit.jupiter.api.AfterEach;
@@ -19,16 +21,22 @@ import org.mockito.Captor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.*;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-class AgentServiceTest {
+class AgentServiceTest extends IsolatedRedisTest {
 
     @MockitoBean
     private ILlmService deepSeekService;
@@ -42,7 +50,7 @@ class AgentServiceTest {
     @Autowired
     private ConversationStore conversationStore;
 
-    @Autowired
+    @MockitoSpyBean
     private ConfirmationStore confirmationStore;
 
     @Autowired
@@ -87,6 +95,9 @@ class AgentServiceTest {
         assertEquals("done", result.getType());
         assertEquals("你好！有什么可以帮助你的吗？", result.getReply());
         assertNull(result.getConfirmationPoint());
+        List<ChatMessage> saved = conversationStore.getMessages("conv-1");
+        assertTrue(saved.get(saved.size() - 1) instanceof AiMessage);
+        assertEquals(result.getReply(), ((AiMessage) saved.get(saved.size() - 1)).text());
     }
 
     @Test
@@ -226,6 +237,10 @@ class AgentServiceTest {
 
     @Test
     void confirm_ShouldApprovePlan_WithoutFeedback() {
+        ToolMeta read = mock(ToolMeta.class);
+        when(read.getAction()).thenReturn(ActionType.READ);
+        when(toolRegistry.getTool("query_task")).thenReturn(read);
+        when(toolRegistry.execute(any())).thenReturn("查询结果");
         AiMessage aiMessage = AiMessage.from("开始执行计划。");
         ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
 
@@ -306,6 +321,28 @@ class AgentServiceTest {
     }
 
     @Test
+    void confirm_ShouldRejectConversationMismatchWithoutConsuming() {
+        ToolExecutionRequest call = ToolExecutionRequest.builder()
+                .id("owner-call").name("create_task").arguments("{\"title\":\"A\"}").build();
+        String id = confirmationStore.createExecConfirmation("owner-conv", call, List.of());
+        conversationStore.saveMessages("owner-conv", new ArrayList<>(List.of(
+                UserMessage.from("创建任务"), AiMessage.from(call))));
+        when(toolRegistry.execute(call)).thenReturn("created");
+        when(deepSeekService.chatWithTools(anyList(), anyList()))
+                .thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("done")).build());
+
+        AgentResponse rejected = agentService.confirm("other-conv", id, true, null);
+
+        assertEquals("error", rejected.getType());
+        verify(toolRegistry, never()).execute(any());
+        assertFalse(confirmationStore.get(id).isConsumed());
+
+        AgentResponse accepted = agentService.confirm("owner-conv", id, true, null);
+        assertEquals("done", accepted.getType());
+        verify(toolRegistry).execute(call);
+    }
+
+    @Test
     void confirm_ShouldExecuteTool_WhenExecConfirmedWithoutFeedback() {
         AiMessage aiMessage = AiMessage.from("任务已创建。");
         ChatResponse response = ChatResponse.builder().aiMessage(aiMessage).build();
@@ -362,6 +399,151 @@ class AgentServiceTest {
         AgentResponse result = agentService.confirm("conv-1", confirmationId, true, "标题改为'紧急任务'");
 
         assertEquals("done", result.getType());
+    }
+
+    @Test
+    void shouldConfirmPendingWritesBeforeCallingModelAgain() {
+        String conversationId = "pending-writes";
+        ToolExecutionRequest first = ToolExecutionRequest.builder().id("first").name("create_task")
+                .arguments("{\"title\":\"A\"}").build();
+        ToolExecutionRequest second = ToolExecutionRequest.builder().id("second").name("create_task")
+                .arguments("{\"title\":\"B\"}").build();
+        prepareWriteCalls(conversationId, List.of(first, second));
+
+        AgentResponse start = agentService.chat(conversationId, "创建任务A和B");
+        AgentResponse next = agentService.confirm(conversationId,
+                start.getConfirmationPoint().getConfirmationId(), true, null);
+
+        assertEquals("confirmation", next.getType());
+        assertEquals("B", next.getConfirmationPoint().getArgs().get("title"));
+        verify(deepSeekService, times(1)).chatWithTools(anyList(), anyList());
+        verify(toolRegistry).execute(first);
+        verify(toolRegistry, never()).execute(second);
+
+        AgentResponse done = agentService.confirm(conversationId,
+                next.getConfirmationPoint().getConfirmationId(), true, null);
+        assertEquals("done", done.getType());
+        verify(toolRegistry).execute(second);
+        verify(deepSeekService, times(2)).chatWithTools(anyList(), anyList());
+        assertCompleteToolHistory(conversationStore.getMessages(conversationId));
+    }
+
+    @Test
+    void shouldCloseToolCallsWhenPlanIsCanceled() {
+        ToolExecutionRequest call = ToolExecutionRequest.builder().id("cancel-plan").name("create_task").arguments("{}").build();
+        when(deepSeekService.chatWithTools(anyList(), anyList()))
+                .thenReturn(ChatResponse.builder().aiMessage(AiMessage.from(call)).build());
+        ToolMeta write = mock(ToolMeta.class);
+        when(write.getAction()).thenReturn(ActionType.WRITE);
+        when(toolRegistry.getTool("create_task")).thenReturn(write);
+        AgentResponse plan = agentService.chat("cancel-plan", "创建任务");
+
+        AgentResponse canceled = agentService.confirm("cancel-plan",
+                plan.getConfirmationPoint().getConfirmationId(), false, null);
+
+        assertEquals("done", canceled.getType());
+        assertCompleteToolHistory(conversationStore.getMessages("cancel-plan"));
+        verify(toolRegistry, never()).execute(any());
+    }
+
+    @Test
+    void shouldKeepCompletedToolResultsWhenAdjustingPendingWrite() {
+        ToolExecutionRequest first = ToolExecutionRequest.builder().id("completed").name("create_task").arguments("{\"title\":\"A\"}").build();
+        ToolExecutionRequest second = ToolExecutionRequest.builder().id("adjusted").name("create_task").arguments("{\"title\":\"B\"}").build();
+        prepareWriteCalls("adjust-pending", List.of(first, second));
+        AgentResponse start = agentService.chat("adjust-pending", "创建任务A和B");
+        AgentResponse next = agentService.confirm("adjust-pending", start.getConfirmationPoint().getConfirmationId(), true, null);
+        assertEquals("confirmation", next.getType());
+
+        AgentResponse adjusted = agentService.confirm("adjust-pending",
+                next.getConfirmationPoint().getConfirmationId(), false, "B改成C");
+
+        assertEquals("done", adjusted.getType());
+        assertCompleteToolHistory(conversationStore.getMessages("adjust-pending"));
+        verify(toolRegistry).execute(first);
+        verify(toolRegistry, never()).execute(second);
+    }
+
+    @Test
+    void shouldPairSkippedToolCallBeforeContinuing() {
+        ToolExecutionRequest unknown = ToolExecutionRequest.builder().id("unknown").name("missing").arguments("{}").build();
+        ToolExecutionRequest query = ToolExecutionRequest.builder().id("query").name("query_task").arguments("{}").build();
+        conversationStore.setPlanConfirmed("skip-tool", true);
+        when(toolRegistry.getTool("missing")).thenThrow(new IllegalArgumentException("missing"));
+        ToolMeta read = mock(ToolMeta.class);
+        when(read.getAction()).thenReturn(ActionType.READ);
+        when(toolRegistry.getTool("query_task")).thenReturn(read);
+        when(toolRegistry.execute(query)).thenReturn("result");
+        AtomicInteger calls = new AtomicInteger();
+        when(deepSeekService.chatWithTools(anyList(), anyList())).thenAnswer(inv -> {
+            if (calls.getAndIncrement() == 0) return ChatResponse.builder().aiMessage(AiMessage.from(List.of(unknown, query))).build();
+            assertCompleteToolHistory(inv.getArgument(0));
+            return ChatResponse.builder().aiMessage(AiMessage.from("done")).build();
+        });
+
+        assertEquals("done", agentService.chat("skip-tool", "查询工单").getType());
+        assertCompleteToolHistory(conversationStore.getMessages("skip-tool"));
+    }
+
+    @Test
+    void shouldExecuteConcurrentConfirmationOnlyOnce() throws Exception {
+        ToolExecutionRequest call = ToolExecutionRequest.builder().id("concurrent").name("create_task").arguments("{}").build();
+        String id = confirmationStore.createExecConfirmation("concurrent", call, List.of());
+        conversationStore.saveMessages("concurrent", new ArrayList<>(List.of(UserMessage.from("创建任务"), AiMessage.from(call))));
+        when(toolRegistry.execute(call)).thenReturn("created");
+        when(deepSeekService.chatWithTools(anyList(), anyList())).thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("done")).build());
+        CyclicBarrier gate = new CyclicBarrier(2);
+        AtomicInteger reads = new AtomicInteger();
+        doAnswer(inv -> {
+            Object state = inv.callRealMethod();
+            if (reads.incrementAndGet() <= 2) gate.await(3, TimeUnit.SECONDS);
+            return state;
+        }).when(confirmationStore).get(id);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> {
+                gate.await(3, TimeUnit.SECONDS);
+                return agentService.confirm("concurrent", id, true, null);
+            });
+            var second = executor.submit(() -> {
+                gate.await(3, TimeUnit.SECONDS);
+                return agentService.confirm("concurrent", id, true, null);
+            });
+            List<String> types = List.of(first.get(5, TimeUnit.SECONDS).getType(),
+                    second.get(5, TimeUnit.SECONDS).getType());
+            assertEquals(1, types.stream().filter("done"::equals).count());
+            assertEquals(1, types.stream().filter("error"::equals).count());
+            verify(toolRegistry, times(1)).execute(call);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private void prepareWriteCalls(String conversationId, List<ToolExecutionRequest> requests) {
+        conversationStore.setPlanConfirmed(conversationId, true);
+        ToolMeta write = mock(ToolMeta.class);
+        when(write.getName()).thenReturn("create_task");
+        when(write.getAction()).thenReturn(ActionType.WRITE);
+        when(toolRegistry.getTool("create_task")).thenReturn(write);
+        when(toolRegistry.execute(any())).thenReturn("created");
+        when(deepSeekService.chatWithTools(anyList(), anyList())).thenReturn(
+                ChatResponse.builder().aiMessage(AiMessage.from(requests)).build(),
+                ChatResponse.builder().aiMessage(AiMessage.from("done")).build());
+    }
+
+    private void assertCompleteToolHistory(List<ChatMessage> messages) {
+        Set<String> pending = new HashSet<>();
+        for (ChatMessage message : messages) {
+            if (message instanceof ToolExecutionResultMessage result) {
+                assertTrue(pending.remove(result.id()), "工具结果必须对应唯一的待处理调用");
+            } else {
+                assertTrue(pending.isEmpty(), "工具调用必须在下一条非工具消息前全部配对");
+                if (message instanceof AiMessage ai && ai.hasToolExecutionRequests()) {
+                    for (ToolExecutionRequest request : ai.toolExecutionRequests()) assertTrue(pending.add(request.id()));
+                }
+            }
+        }
+        assertTrue(pending.isEmpty(), "不能遗留未配对工具调用");
     }
 
     // ==================== agentLoop 极限条件测试 ====================

@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +65,18 @@ class IngestTest(unittest.TestCase):
                 ingest.cmd_sync(root, args)
             sync.assert_called_once()
             request.assert_not_called()
+
+    def test_requirements_declares_watchdog(self):
+        requirements = Path(__file__).with_name('requirements.txt').read_text(encoding='utf-8')
+        self.assertRegex(requirements, r'(?m)^watchdog(?:[<>=!~].*)?$')
+
+    def test_watch_reports_missing_watchdog_with_install_hint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(sys.modules, {'watchdog': None, 'watchdog.events': None, 'watchdog.observers': None}):
+                with self.assertRaises(RuntimeError) as raised:
+                    ingest.cmd_watch(Path(directory), self.args())
+        self.assertIn('watchdog', str(raised.exception))
+        self.assertIn('requirements.txt', str(raised.exception))
 
     def test_dry_run_has_no_backend_or_manifest_writes(self):
         with tempfile.TemporaryDirectory() as directory:

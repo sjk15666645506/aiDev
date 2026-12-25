@@ -161,6 +161,31 @@ class FileParserTest {
         assertTrue(sections.get(1).text().contains("Page Two"));
     }
 
+    @Test
+    void shouldExtractTextFromLegacyAndModernExcel() throws IOException {
+        Path xls = tempDir.resolve("legacy.xls");
+        try (var wb = new org.apache.poi.hssf.usermodel.HSSFWorkbook();
+             OutputStream out = Files.newOutputStream(xls)) {
+            var row = wb.createSheet("旧表").createRow(0);
+            row.createCell(0).setCellValue("旧版文本");
+            row.createCell(1).setCellValue(42);
+            wb.write(out);
+        }
+        Path xlsx = tempDir.resolve("modern.xlsx");
+        try (var wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+             OutputStream out = Files.newOutputStream(xlsx)) {
+            var row = wb.createSheet("新表").createRow(0);
+            row.createCell(0).setCellValue("新版文本");
+            wb.write(out);
+        }
+
+        String legacyText = parser.extractText(xls);
+        String modernText = parser.extractText(xlsx);
+        assertTrue(legacyText.contains("旧版文本"));
+        assertTrue(legacyText.contains("42"));
+        assertTrue(modernText.contains("新版文本"));
+    }
+
     private void putZipEntry(ZipOutputStream zip, String name, String content) throws IOException {
         zip.putNextEntry(new ZipEntry(name));
         zip.write(content.getBytes(StandardCharsets.UTF_8));

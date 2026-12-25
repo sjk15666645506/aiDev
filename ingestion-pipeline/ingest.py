@@ -186,8 +186,11 @@ def cmd_sync(root: Path, args: argparse.Namespace) -> None:
 
 
 def cmd_watch(root: Path, args: argparse.Namespace) -> None:
-    from watchdog.events import FileSystemEventHandler
-    from watchdog.observers import Observer
+    try:
+        from watchdog.events import FileSystemEventHandler
+        from watchdog.observers import Observer
+    except ImportError as exc:
+        raise RuntimeError("watch 模式缺少 watchdog，请先执行 pip install -r ingestion-pipeline/requirements.txt") from exc
     changed = threading.Event()
     stopped = threading.Event()
 
@@ -225,7 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="目录同步到 AIDev 知识库（后端统一发布）")
     parser.add_argument("directory", nargs="?")
     parser.add_argument("--base-url", default="http://localhost:8081")
-    parser.add_argument("--vision-model", default="llava:latest")
+    parser.add_argument("--vision-model", default="qwen3-vl:8b")
     parser.add_argument("--recreate", action="store_true", help="重新处理当前目录，不清空知识库")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--watch", action="store_true")

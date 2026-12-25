@@ -34,6 +34,7 @@ class CapabilityKeywords {
         CAPABILITY_KEYWORD_MAP.put("doc:read", Set.of("文档", "知识库", "查看", "搜索"));
         CAPABILITY_KEYWORD_MAP.put("user:read", Set.of("用户", "成员", "组织", "查看", "查询"));
         CAPABILITY_KEYWORD_MAP.put("user:write", Set.of("创建", "添加", "用户", "成员", "权限"));
+        CAPABILITY_KEYWORD_MAP.put("system:delegate", Set.of("委派", "代理", "子任务", "专家", "协作", "协调", "delegate"));
     }
 
     /**

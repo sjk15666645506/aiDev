@@ -50,6 +50,25 @@ class GeneralRagServiceTest {
         assertTrue(service("OK", List.of(context(.005))).ragChat("问题", 5, null).sources().isEmpty());
         verifyNoInteractions(llm, faith);
     }
+    @Test void zeroRerankScoreIsRejectedWithoutCallingModel() {
+        Map<String, Object> zero = new HashMap<>(context(.02));
+        zero.put("rerank_score", 0.0);
+        var answer = service("OK", List.of(zero)).ragChat("无关问题", 5, null);
+        assertTrue(answer.reply().contains("无法"));
+        assertEquals("EMPTY", answer.retrieval().get("status"));
+        assertEquals("UNVERIFIED", answer.verification().get("status"));
+        assertTrue(answer.sources().isEmpty());
+        verifyNoInteractions(llm, faith);
+    }
+    @Test void positiveRerankScoreKeepsCandidate() {
+        Map<String, Object> relevant = new HashMap<>(context(.02));
+        relevant.put("rerank_score", 3.0);
+        when(llm.chatWithSystem(anyString(), eq("问题"))).thenReturn("回答");
+        when(faith.verify(anyString(), anyString(), anyList())).thenReturn(null);
+        var answer = service("OK", List.of(relevant)).ragChat("问题", 5, null);
+        assertEquals(1, answer.sources().size());
+        assertEquals("回答", answer.reply());
+    }
     @Test void outageIsDistinguishedFromNoMatch() {
         var answer = service("UNAVAILABLE", List.of()).ragChat("问题", 5, null);
         assertTrue(answer.reply().contains("不可用"));

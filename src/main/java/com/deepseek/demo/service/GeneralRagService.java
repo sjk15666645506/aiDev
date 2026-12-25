@@ -81,11 +81,17 @@ public class GeneralRagService {
         List<Map<String, Object>> candidates = search.results().stream()
                 .filter(ctx -> ctx.get("text") instanceof String text && !text.isBlank()).toList();
         List<Map<String, Object>> filtered = rerankService.rerank(question, candidates, limit).stream()
+                .filter(ctx -> !this.isZeroRerankScore(ctx))
                 .filter(ctx -> ((Number) ctx.getOrDefault("score", 0.0)).doubleValue() >= scoreThreshold).limit(limit).toList();
         List<Map<String, Object>> contexts = IVectorSearchService.truncateContexts(filtered, IVectorSearchService.MAX_CONTEXT_CHARS);
         String status = search.status();
         if (contexts.isEmpty() && !"UNAVAILABLE".equals(status)) status = "EMPTY";
         return new IVectorSearchService.SearchResultDTO(contexts, status, search.warnings());
+    }
+
+    /** 精排成功评分后，明确零相关（≤0）的候选不进入参考内容；精排关闭/失败降级时无该字段。 */
+    private boolean isZeroRerankScore(Map<String, Object> ctx) {
+        return ctx.get("rerank_score") instanceof Number score && score.doubleValue() <= 0;
     }
 
     private List<Map<String, Object>> buildSources(List<Map<String, Object>> contexts) {

@@ -18,7 +18,6 @@ public class RerankService {
 
     private static final Logger log = LoggerFactory.getLogger(RerankService.class);
 
-    private static final int CANDIDATE_TEXT_LIMIT = 800;
     private static final String RERANK_SYSTEM_PROMPT =
             "你是检索结果重排器。根据用户问题评估每个候选片段的相关性，输出 JSON 数组，"
                     + "每项格式 {\"index\": 候选编号, \"score\": 0 到 10 的分数}，按相关性从高到低排序，不要输出其他内容。";
@@ -27,14 +26,18 @@ public class RerankService {
     private final ObjectMapper objectMapper;
     private final boolean enabled;
     private final int topN;
+    /** 精排提示词中每个候选片段的最大字符数（rag.rerank.candidate-chars，默认 800） */
+    private final int candidateTextLimit;
 
     public RerankService(ILlmService llmService, ObjectMapper objectMapper,
                          @Value("${rag.rerank.enabled:true}") boolean enabled,
-                         @Value("${rag.rerank.top-n:10}") int topN) {
+                         @Value("${rag.rerank.top-n:10}") int topN,
+                         @Value("${rag.rerank.candidate-chars:800}") int candidateTextLimit) {
         this.llmService = llmService;
         this.objectMapper = objectMapper;
         this.enabled = enabled;
         this.topN = topN;
+        this.candidateTextLimit = candidateTextLimit;
     }
 
     /**
@@ -61,12 +64,17 @@ public class RerankService {
             for (int i = 1; i <= pool.size(); i++) {
                 order.add(i);
             }
-            // 未被打分的候选排在有分候选之后，保持原相对顺序
+            // 未被打分的候选排在有分候选之后，保持原相对顺序；仅实际评分的候选写入 rerank_score 供零分拒答过滤
             order.sort((a, b) -> Double.compare(
                     scores.getOrDefault(b, -1.0), scores.getOrDefault(a, -1.0)));
             List<Map<String, Object>> result = new ArrayList<>();
             for (int i = 0; i < Math.min(limit, order.size()); i++) {
-                result.add(pool.get(order.get(i) - 1));
+                int index = order.get(i);
+                Map<String, Object> candidate = new HashMap<>(pool.get(index - 1));
+                if (scores.containsKey(index)) {
+                    candidate.put("rerank_score", scores.get(index));
+                }
+                result.add(candidate);
             }
             log.info("Rerank 完成: query={}, 候选={}, 返回={}",
                     StringUtils.truncate(query, 50), pool.size(), result.size());
@@ -88,7 +96,7 @@ public class RerankService {
                 text = candidate.get("text");
             }
             sb.append('[').append(i + 1).append("] ")
-                    .append(StringUtils.truncate(text == null ? "" : text.toString(), CANDIDATE_TEXT_LIMIT))
+                    .append(StringUtils.truncate(text == null ? "" : text.toString(), candidateTextLimit))
                     .append('\n');
         }
         return sb.toString();

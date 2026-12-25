@@ -26,6 +26,8 @@ public class QdrantClient {
     private final int qdrantPort;
     private final int qdrantGrpcPort;
     private final String docCollection;
+    /** 向量维度，与当前 Embedding 模型输出一致（bge-m3=1024，nomic-embed-text=768） */
+    private final int embedDim;
 
     private String docVectorName;
 
@@ -33,12 +35,14 @@ public class QdrantClient {
                         @Value("${qdrant.host}") String qdrantHost,
                         @Value("${qdrant.port}") int qdrantPort,
                         @Value("${qdrant.grpc-port}") int qdrantGrpcPort,
-                        @Value("${qdrant.doc-collection}") String docCollection) {
+                        @Value("${qdrant.doc-collection}") String docCollection,
+                        @Value("${ollama.embed-dim:768}") int embedDim) {
         this.restTemplate = restTemplate;
         this.qdrantHost = qdrantHost;
         this.qdrantPort = qdrantPort;
         this.qdrantGrpcPort = qdrantGrpcPort;
         this.docCollection = docCollection;
+        this.embedDim = embedDim;
         this.embeddingStore = QdrantEmbeddingStore.builder()
                 .host(qdrantHost)
                 .port(qdrantGrpcPort)
@@ -92,7 +96,7 @@ public class QdrantClient {
     public void createCollection(String collection) {
         String url = qdrantUrl("/collections/" + collection);
         Map<String, Object> vectorsConfig = new HashMap<>();
-        vectorsConfig.put("size", 768);
+        vectorsConfig.put("size", embedDim);
         vectorsConfig.put("distance", "Cosine");
         Map<String, Object> body = new HashMap<>();
         body.put("vectors", vectorsConfig);
@@ -174,15 +178,17 @@ public class QdrantClient {
     public void repairCollectionVectors() {
         String scrollUrl = qdrantUrl("/collections/" + docCollection + "/points/scroll");
 
-        int expectedDim = 768;
+        int expectedDim = embedDim;
         int totalRemoved = 0;
 
         try {
+            JsonNode nextOffset = null;
             while (true) {
                 Map<String, Object> body = new HashMap<>();
                 body.put("limit", 100);
                 body.put("with_payload", false);
                 body.put("with_vector", true);
+                if (nextOffset != null) body.put("offset", nextOffset);
 
                 JsonNode responseBody = postJson(scrollUrl, body);
                 JsonNode points = responseBody.path("result").path("points");
@@ -201,9 +207,8 @@ public class QdrantClient {
                     totalRemoved += badIds.size();
                 }
 
-                JsonNode nextOffset = responseBody.path("result").path("next_page_offset");
-                if (nextOffset.isNull()) break;
-                body.put("offset", nextOffset);
+                nextOffset = responseBody.path("result").path("next_page_offset");
+                if (nextOffset.isMissingNode() || nextOffset.isNull()) break;
             }
         } catch (Exception e) {
             log.warn("向量修复过程异常: {}", e.getMessage());

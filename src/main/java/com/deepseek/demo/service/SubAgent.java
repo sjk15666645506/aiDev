@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -56,6 +57,9 @@ public class SubAgent {
             log.warn("领域 {} 无可用工具", domain);
             return "领域 " + domain.getDisplayName() + " 没有可用的工具，无法执行该任务。";
         }
+        Set<String> allowedToolNames = domainTools.stream()
+                .map(ToolMeta::getName)
+                .collect(Collectors.toSet());
 
         String systemPrompt = "你是一个领域专家 Agent，专注于 " + domain.getDisplayName() + " 领域。"
                 + "请使用可用的工具完成以下子任务。"
@@ -96,13 +100,19 @@ public class SubAgent {
                 }
 
                 for (ToolExecutionRequest tc : toolCalls) {
+                    if (!allowedToolNames.contains(tc.name())) {
+                        log.warn("子 Agent 尝试调用领域外工具: domain={}, tool={}", domain, tc.name());
+                        messages.add(ToolExecutionResultMessage.from(tc,
+                                "工具不在子 Agent 所属领域内，已拒绝执行。"));
+                        continue;
+                    }
                     try {
                         String result = toolRegistry.execute(tc);
                         messages.add(ToolExecutionResultMessage.from(tc, result));
                         log.debug("子 Agent 工具执行成功: tool={}", tc.name());
                     } catch (Exception e) {
                         log.error("子 Agent 工具执行失败: tool={}", tc.name(), e);
-                        messages.add(new ToolExecutionResultMessage(tc.id(), tc.name(),
+                        messages.add(ToolExecutionResultMessage.from(tc,
                                 "执行异常: " + e.getMessage()));
                     }
                 }

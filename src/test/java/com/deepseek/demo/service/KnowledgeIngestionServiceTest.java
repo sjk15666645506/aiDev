@@ -28,12 +28,16 @@ class KnowledgeIngestionServiceTest {
         when(vectors.getDocCollection()).thenReturn("docs");
         when(embedding.embed(anyString())).thenReturn(new float[]{1});
         when(vectors.toVectorParam(any(float[].class), isNull())).thenReturn(List.of(1.0));
-        service = new KnowledgeIngestionService(store, vectors, meili, embedding, new FileParser(), new ObjectMapper());
+        service = new KnowledgeIngestionService(store, vectors, meili, embedding, new FileParser(), new ObjectMapper(), 1500, 300);
     }
     @AfterEach void stop() { service.shutdown(); }
     Map<String, Object> input(String hash) {
         return Map.of("fileName", "same.md", "filePath", "same.md", "fileHash", hash, "fileType", ".md",
                 "sections", List.of(Map.of("text", "完整的知识内容", "location", "")));
+    }
+    Map<String, Object> inputNamed(String name, String hash) {
+        return Map.of("fileName", name, "filePath", name, "fileHash", hash, "fileType", ".md",
+                "sections", List.of(Map.of("text", "内容-" + name, "location", "")));
     }
     Map<String, Object> finish(Map<String, Object> task) {
         String id = (String) task.get("taskId");
@@ -78,6 +82,23 @@ class KnowledgeIngestionServiceTest {
         assertEquals("hash2", store.document(id).get("fileHash"));
         assertNotEquals(original.get("batchId"), updated.get("batchId"));
     }
+
+    @Test void differentNameReplacementPublishesNewDocAndDeletesOld() throws Exception {
+        var original = finish(service.submitText(inputNamed("old.md", "hash1"), null));
+        String oldId = (String) original.get("docId");
+        when(vectors.scrollIdsByFileId(oldId)).thenReturn(List.of("old-point"));
+
+        var replaced = finish(service.submitText(inputNamed("new.md", "hash2"), oldId));
+        String newId = (String) replaced.get("docId");
+
+        assertEquals("SUCCEEDED", replaced.get("status"));
+        assertNotEquals(oldId, newId);
+        assertEquals("new.md", store.document(newId).get("fileName"));
+        assertEquals("hash2", store.document(newId).get("fileHash"));
+        assertTrue(Boolean.TRUE.equals(store.document(oldId).get("deleted")));
+        assertEquals(List.of(newId), service.documents().stream().map(d -> d.get("docId")).toList());
+        await().atMost(java.time.Duration.ofSeconds(3)).untilAsserted(() -> verify(vectors).deleteDocPoints(List.of("old-point")));
+    }
     @Test void restartMarksInterruptedTaskFailedAndRetainsOldManifest() throws Exception {
         store.publish(Map.of("docId", "id", "batchId", "old"), Map.of("taskId", "prior", "status", "SUCCEEDED"));
         String taskId = UUID.randomUUID().toString();
@@ -101,9 +122,24 @@ class KnowledgeIngestionServiceTest {
         assertEquals(4, chunks.size());
         assertTrue(chunks.stream().allMatch(c -> ((String) c.get("text")).length() <= 1500));
         assertTrue(chunks.stream().allMatch(c -> "第 1 章".equals(c.get("location"))));
+        // 章节边界不跨段合并：两章各自成块，location 各归其章
         var shortChapters = service.chunkSections(List.of(new FileParser.TextSection("第 1 章", "第一章"), new FileParser.TextSection("第 2 章", "第二章")));
-        assertEquals("第 1–2 章", shortChapters.get(0).get("location"));
+        assertEquals(2, shortChapters.size());
+        assertEquals("第 1 章", shortChapters.get(0).get("location"));
+        assertEquals("第 2 章", shortChapters.get(1).get("location"));
         assertFalse(shortChapters.get(0).get("text").toString().contains("LOC:"));
+    }
+
+    @Test void chunkBoundsFollowConfiguredMaxAndOverlap() {
+        var custom = new KnowledgeIngestionService(store, vectors, meili, embedding, new FileParser(), new ObjectMapper(), 800, 100);
+        try {
+            var chunks = custom.chunkSections(List.of(new FileParser.TextSection("第 1 章", "字".repeat(2000))));
+            assertTrue(chunks.stream().allMatch(c -> ((String) c.get("text")).length() <= 800));
+            // 步长 = 800 - 100 = 700：2000 字 → [0,800) [700,1500) [1400,2000)
+            assertEquals(3, chunks.size());
+        } finally {
+            custom.shutdown();
+        }
     }
     @Test void concurrentIdenticalSubmissionReusesPendingTask() throws Exception {
         CountDownLatch gate = new CountDownLatch(1);

@@ -52,37 +52,41 @@ public class VectorService implements IVectorSearchService {
     }
 
     public SearchResultDTO searchHybrid(String question, int limit, String collection, String vectorName) {
-        synchronized (store) {
-            List<Map<String, Object>> vectorHits = List.of();
-            List<Map<String, Object>> textHits = List.of();
-            List<String> warnings = new ArrayList<>();
-            try {
-                vectorHits = qdrantClient.search(collection, embeddingClient.embed(question), limit * 3, vectorName, store.vectorFilter());
-                List<String> keywords = extractKeywords(question);
-                for (Map<String, Object> hit : vectorHits) {
-                    double vectorScore = ((Number) hit.getOrDefault("score", 0.0)).doubleValue();
-                    hit.put("hybrid_score", VECTOR_WEIGHT * vectorScore + (1 - VECTOR_WEIGHT)
-                            * computeKeywordScore((String) hit.get("text"), keywords));
-                }
-                vectorHits.sort(Comparator.comparingDouble(h -> -((Number) h.get("hybrid_score")).doubleValue()));
-            } catch (Exception e) {
-                log.warn("向量检索失败: question={}", StringUtils.truncate(question, 50), e);
-                warnings.add("向量检索不可用");
+        return this.searchHybrid(question, limit, collection, vectorName, store.vectorFilter());
+    }
+
+    // 外部 I/O 不占用 KnowledgeStore 锁；同一请求固定使用启动时的过滤快照。
+    private SearchResultDTO searchHybrid(String question, int limit, String collection, String vectorName,
+                                         Map<String, Object> visibility) {
+        List<Map<String, Object>> vectorHits = List.of();
+        List<Map<String, Object>> textHits = List.of();
+        List<String> warnings = new ArrayList<>();
+        try {
+            vectorHits = qdrantClient.search(collection, embeddingClient.embed(question), limit * 3, vectorName, visibility);
+            List<String> keywords = extractKeywords(question);
+            for (Map<String, Object> hit : vectorHits) {
+                double vectorScore = ((Number) hit.getOrDefault("score", 0.0)).doubleValue();
+                hit.put("hybrid_score", VECTOR_WEIGHT * vectorScore + (1 - VECTOR_WEIGHT)
+                        * computeKeywordScore((String) hit.get("text"), keywords));
             }
-            try {
-                textHits = meiliSearchService.search(collection, question, limit * 3, store.meiliFilter());
-            } catch (Exception e) {
-                log.warn("全文检索失败: question={}", StringUtils.truncate(question, 50), e);
-                warnings.add("全文检索不可用");
-            }
-            List<Map<String, Object>> results = this.rrfMerge(vectorHits, textHits, limit);
-            String status = "OK";
-            if (warnings.size() == 2) status = "UNAVAILABLE";
-            else if (!warnings.isEmpty()) status = "DEGRADED";
-            else if (results.isEmpty()) status = "EMPTY";
-            log.info("混合检索完成: status={}, count={}, question={}", status, results.size(), StringUtils.truncate(question, 50));
-            return new SearchResultDTO(results, status, warnings);
+            vectorHits.sort(Comparator.comparingDouble(h -> -((Number) h.get("hybrid_score")).doubleValue()));
+        } catch (Exception e) {
+            log.warn("向量检索失败: question={}", StringUtils.truncate(question, 50), e);
+            warnings.add("向量检索不可用");
         }
+        try {
+            textHits = meiliSearchService.search(collection, question, limit * 3, store.meiliFilter());
+        } catch (Exception e) {
+            log.warn("全文检索失败: question={}", StringUtils.truncate(question, 50), e);
+            warnings.add("全文检索不可用");
+        }
+        List<Map<String, Object>> results = this.rrfMerge(vectorHits, textHits, limit);
+        String status = "OK";
+        if (warnings.size() == 2) status = "UNAVAILABLE";
+        else if (!warnings.isEmpty()) status = "DEGRADED";
+        else if (results.isEmpty()) status = "EMPTY";
+        log.info("混合检索完成: status={}, count={}, question={}", status, results.size(), StringUtils.truncate(question, 50));
+        return new SearchResultDTO(results, status, warnings);
     }
 
     private List<Map<String, Object>> rrfMerge(List<Map<String, Object>> vectorHits, List<Map<String, Object>> textHits, int limit) {
@@ -124,30 +128,30 @@ public class VectorService implements IVectorSearchService {
     }
 
     public SearchResultDTO searchDocsWithFullContent(String question, int limit) {
-        synchronized (store) {
-            SearchResultDTO search = this.searchHybrid(question, limit * 2, qdrantClient.getDocCollection(), qdrantClient.getDocVectorName());
-            List<String> warnings = new ArrayList<>(search.warnings());
-            for (Map<String, Object> hit : search.results()) {
-                hit.put("matched_text", hit.get("text"));
-                String file = (String) hit.get("file_path");
-                if (file == null) continue;
-                int index = ((Number) hit.getOrDefault("chunk_index", 0)).intValue();
-                try {
-                    int start = Math.max(0, index - 2);
-                    int end = index + 2;
-                    String context = qdrantClient.scrollWithRange(qdrantClient.getDocCollection(), file, start, end, store.vectorFilter());
-                    if (context != null) {
-                        hit.put("text", context);
-                        hit.put("context_range", "分片 " + start + "–" + end);
-                    }
-                } catch (Exception e) {
-                    log.warn("上下文扩展失败，保留命中原文: file={}", file, e);
-                    if (!warnings.contains("上下文扩展不可用，已使用命中原文")) warnings.add("上下文扩展不可用，已使用命中原文");
+        Map<String, Object> visibility = store.vectorFilter();
+        SearchResultDTO search = this.searchHybrid(question, limit * 2,
+                qdrantClient.getDocCollection(), qdrantClient.getDocVectorName(), visibility);
+        List<String> warnings = new ArrayList<>(search.warnings());
+        for (Map<String, Object> hit : search.results()) {
+            hit.put("matched_text", hit.get("text"));
+            String file = (String) hit.get("file_path");
+            if (file == null) continue;
+            int index = ((Number) hit.getOrDefault("chunk_index", 0)).intValue();
+            try {
+                int start = Math.max(0, index - 2);
+                int end = index + 2;
+                String context = qdrantClient.scrollWithRange(qdrantClient.getDocCollection(), file, start, end, visibility);
+                if (context != null) {
+                    hit.put("text", context);
+                    hit.put("context_range", "分片 " + start + "–" + end);
                 }
+            } catch (Exception e) {
+                log.warn("上下文扩展失败，保留命中原文: file={}", file, e);
+                if (!warnings.contains("上下文扩展不可用，已使用命中原文")) warnings.add("上下文扩展不可用，已使用命中原文");
             }
-            String status = search.status();
-            if ("OK".equals(status) && !warnings.isEmpty()) status = "DEGRADED";
-            return new SearchResultDTO(search.results(), status, warnings);
         }
+        String status = search.status();
+        if ("OK".equals(status) && !warnings.isEmpty()) status = "DEGRADED";
+        return new SearchResultDTO(search.results(), status, warnings);
     }
 }

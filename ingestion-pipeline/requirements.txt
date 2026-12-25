@@ -1,3 +1,4 @@
 qdrant-client>=1.9.0
 ollama>=0.1.0
 requests>=2.31.0
+watchdog>=4.0.0

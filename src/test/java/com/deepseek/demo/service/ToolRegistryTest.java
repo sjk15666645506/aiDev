@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 验证注解扫描、JSON Schema 生成、白名单校验和工具执行。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-class ToolRegistryTest {
+class ToolRegistryTest extends com.deepseek.demo.util.IsolatedRedisTest {
 
     /**
      * 测试工具服务，提供被 @Tool 标注的方法用于注册和测试。

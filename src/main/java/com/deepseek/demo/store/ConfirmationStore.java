@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -30,7 +31,18 @@ public class ConfirmationStore {
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
-    private final LocalCache<String, ConfirmationState> localCache;
+    // 返回消费前快照，使只有首次消费者拿到 consumed=false。
+    private static final DefaultRedisScript<String> CONSUME_SCRIPT = new DefaultRedisScript<>("""
+            local value = redis.call('GET', KEYS[1])
+            if not value then return nil end
+            local state = cjson.decode(value)
+            if state.consumed then return value end
+            state.consumed = true
+            redis.call('SET', KEYS[1], cjson.encode(state), 'KEEPTTL')
+            return value
+            """, String.class);
+
+    private final LocalCache<String, String> localCache;
     private volatile boolean redisDegraded = false;
 
     public ConfirmationStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper,
@@ -159,20 +171,23 @@ public class ConfirmationStore {
 
     private String saveConfirmation(ConfirmationState state) {
         String confirmationId = UUID.randomUUID().toString();
+        String json;
         try {
-            String json = objectMapper.writeValueAsString(state);
-            redisTemplate.opsForValue().set(key(confirmationId), json,
-                    EXPIRATION_MINUTES, TimeUnit.MINUTES);
-            markRedisOk();
-            log.info("已创建 {} 确认点: id={}, conversationId={}",
-                    state.getType(), confirmationId, state.getConversationId());
-            return confirmationId;
+            json = objectMapper.writeValueAsString(state);
         } catch (JsonProcessingException e) {
             log.error("确认点序列化失败", e);
             throw new RuntimeException("确认点创建失败", e);
+        }
+        try {
+            redisTemplate.opsForValue().set(this.key(confirmationId), json,
+                    EXPIRATION_MINUTES, TimeUnit.MINUTES);
+            this.markRedisOk();
+            log.info("已创建 {} 确认点: id={}, conversationId={}",
+                    state.getType(), confirmationId, state.getConversationId());
+            return confirmationId;
         } catch (RedisConnectionFailureException e) {
-            markRedisDown(e);
-            localCache.put(confirmationId, state);
+            this.markRedisDown(e);
+            localCache.put(confirmationId, json);
             log.info("已创建 {} 确认点(本地缓存): id={}, conversationId={}",
                     state.getType(), confirmationId, state.getConversationId());
             return confirmationId;
@@ -180,37 +195,51 @@ public class ConfirmationStore {
     }
 
     public ConfirmationState get(String confirmationId) {
+        String json;
         try {
-            String json = redisTemplate.opsForValue().get(key(confirmationId));
-            markRedisOk();
-            if (json == null) {
-                return null;
-            }
-            return objectMapper.readValue(json, ConfirmationState.class);
+            json = redisTemplate.opsForValue().get(this.key(confirmationId));
+            this.markRedisOk();
         } catch (RedisConnectionFailureException e) {
-            markRedisDown(e);
-            return localCache.get(confirmationId);
-        } catch (JsonProcessingException e) {
-            log.warn("确认点反序列化失败: confirmationId={}", confirmationId, e);
-            return null;
+            this.markRedisDown(e);
+            json = localCache.get(confirmationId);
+        }
+        return this.deserialize(confirmationId, json);
+    }
+
+    public ConfirmationState consume(String confirmationId) {
+        try {
+            String json = redisTemplate.execute(CONSUME_SCRIPT, Collections.singletonList(this.key(confirmationId)));
+            this.markRedisOk();
+            return this.deserialize(confirmationId, json);
+        } catch (RedisConnectionFailureException e) {
+            this.markRedisDown(e);
+            return this.consumeLocal(confirmationId);
         }
     }
 
-    public void consume(String confirmationId) {
-        ConfirmationState state = get(confirmationId);
-        if (state != null) {
+    /** 本地降级消费：返回消费前快照，与 Redis 脚本返回旧值语义一致。 */
+    private ConfirmationState consumeLocal(String confirmationId) {
+        synchronized (localCache) {
+            String json = localCache.get(confirmationId);
+            ConfirmationState state = this.deserialize(confirmationId, json);
+            if (state == null || state.isConsumed()) return state;
             state.setConsumed(true);
             try {
-                String json = objectMapper.writeValueAsString(state);
-                redisTemplate.opsForValue().set(key(confirmationId), json,
-                        EXPIRATION_MINUTES, TimeUnit.MINUTES);
-                markRedisOk();
-            } catch (JsonProcessingException e) {
-                log.error("确认点序列化失败", e);
-            } catch (RedisConnectionFailureException e) {
-                markRedisDown(e);
-                localCache.put(confirmationId, state);
+                localCache.put(confirmationId, objectMapper.writeValueAsString(state));
+            } catch (JsonProcessingException serializationError) {
+                throw new IllegalStateException("确认点消费失败", serializationError);
             }
+            return this.deserialize(confirmationId, json);
+        }
+    }
+
+    private ConfirmationState deserialize(String confirmationId, String json) {
+        if (json == null) return null;
+        try {
+            return objectMapper.readValue(json, ConfirmationState.class);
+        } catch (JsonProcessingException e) {
+            log.warn("确认点反序列化失败: confirmationId={}", confirmationId, e);
+            return null;
         }
     }
 

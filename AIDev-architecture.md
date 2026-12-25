@@ -14,7 +14,7 @@
 | ① | **RAG** | Retrieval-Augmented Generation，检索增强生成。先检索相关知识，再让 LLM 基于检索结果回答问题，减少幻觉 |
 | ② | **LLM** | Large Language Model，大语言模型（DeepSeek V4 Flash）。理解并生成自然语言 |
 | ③ | **Embedding** | 向量化。将文本映射为高维空间中的数值向量，语义相近的文本向量距离更近 |
-| ④ | **Vector** | 向量。Embedding 输出的数值数组，本系统使用 768 维向量 |
+| ④ | **Vector** | 向量。Embedding 输出的数值数组，本系统使用 1024 维向量 |
 | ⑤ | **Qdrant** | 向量数据库。专门存储和检索向量数据的服务，支持余弦相似度搜索 |
 | ⑥ | **Collection** | Qdrant 中的集合，类似关系数据库中的表，一组向量的容器 |
 | ⑦ | **Cosine 距离** | 余弦相似度。衡量两个向量方向的接近程度，值越接近 1 表示语义越相似 |
@@ -22,8 +22,8 @@
 | ⑨ | **BM25** | 全文检索排序算法。根据关键词在文档中出现的频率和稀有度计算相关性得分 |
 | ⑩ | **RRF** | Reciprocal Rank Fusion，倒数排序融合。合并多路检索结果的排序算法，公式 `1/(k+rank)` |
 | ⑪ | **Chunk** | 分片/块。将长文档切分成多个小片段分别索引，便于精确检索 |
-| ⑫ | **Ollama** | 本地运行 Embedding 模型的工具，仅用于 nomic-embed-text |
-| ⑬ | **nomic-embed-text** | Ollama 上的开源文本 Embedding 模型，输出 768 维向量 |
+| ⑫ | **Ollama** | 本地运行 Embedding / 视觉模型的工具（bge-m3、qwen3-vl） |
+| ⑬ | **bge-m3** | Ollama 上的开源多语言 Embedding 模型，输出 1024 维向量 |
 | ⑭ | **Token** | 词元。LLM 处理文本的最小单位，中文约 1 字 ≈ 1-2 tokens，英文约 1 词 ≈ 1-2 tokens |
 | ⑮ | **Context Window** | 上下文窗口。LLM 能接收的最大 token 数，DeepSeek 为 1M（约 100 万 tokens） |
 | ⑯ | **SSE** | Server-Sent Events，服务端推送事件。HTTP 长连接方式逐字符/逐块推送数据 |
@@ -98,14 +98,14 @@
           ▼
 ┌────────────────────────────────────┐
 │  Ollama (11434) ⑫                  │
-│  └── nomic-embed-text⑬ (embedding) │
+│  └── bge-m3⑬ (embedding)          │
 └────────────────────────────────────┘
 
 ┌────────────────────────────────────┐
 │  Ingestion Pipeline                │
 │                                   │
-│  ingestion-pipeline/               │
-│  └── ingest.py   文档摄入 → Qdrant │
+│  ingestion-pipeline/                 │
+│  └── ingest.py  提交入库任务 → 后端  │
 └────────────────────────────────────┘
 ```
 
@@ -205,13 +205,13 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 │       ├── ConversationStoreTest.java
 │       └── ConfirmationStoreTest.java
 ├── ingestion-pipeline/                    # Python 数据管线
-│   ├── ingest.py                          # 文档分块⑪ + embedding③ + 写入
+│   ├── ingest.py                          # 目录同步清单 + 调用后端入库任务 API
 │   └── requirements.txt                   # Python 依赖
 ├── scripts/                               # 工具脚本
 │   ├── pywc.py                            # 简化版 wc 工具
 │   ├── test_pywc.py                       # pywc 测试
 │   └── rag_eval/                          # RAG 评测
-│       ├── eval_set.jsonl                 # 评测集（示例 5 条，含多轮用例）
+│       ├── eval_set.jsonl                 # 评测集（36 条，含多轮/拒答用例）
 │       └── rag_eval.py                    # 评测脚本（Hit@k/MRR/关键词覆盖/忠实度）
 └── aiDev-vue/                             # Vue 3 前端应用
     ├── src/
@@ -251,10 +251,10 @@ AIDev/                                    # Java + Python 混合项目（macOS�
 | FaithfulnessService | 回答结束后忠实度校验（LLM-as-judge，HIGH/MEDIUM/LOW 或 UNVERIFIED） | — | DeepSeek API |
 | VectorService | 混合检索（向量 + BM25⑨ + 中文 bigram 关键词 + RRF⑩ 合并）+ 上下文扩展 | 16333 | Qdrant + Meilisearch |
 | QdrantClient | Qdrant⑤ HTTP 通信（含按 file_path 删除分片） | 16333 | Qdrant REST API |
-| EmbeddingClient | Embedding③ + 5min 缓存 | 11434 | Ollama nomic-embed-text |
+| EmbeddingClient | Embedding③ + 5min 缓存 | 11434 | Ollama bge-m3 |
 | MeiliSearchService | Meilisearch⑧ BM25⑨ 全文检索 | 7700 | Meilisearch HTTP API |
 | FileParser | docx/pdf/pptx/xlsx 文件文本提取 | — | Apache POI + PDFBox |
-| ingest.py | 文件分块⑪、embedding③、双路写入 | — | Ollama⑫ Python SDK |
+| ingest.py | 目录同步清单、提交入库/删除任务；分块、向量化与双索引由后端统一处理 | — | Python 标准库（图片描述经 Ollama⑫） |
 | AgentService | ReAct㉓ 编排 + 确认回调㉕ | — | DeepSeek API㉔ |
 | ReActEngine | ReAct㉓ 循环 + autoMatchTool + 确认点创建 | — | DeepSeek API |
 | ToolRegistry | @Tool 注解扫描、JSON Schema 生成、反射调用 | — | Spring Bean |
@@ -320,10 +320,6 @@ LangChain4jLlmService
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/api/chat` | 直接对话（非流式） |
-| POST | `/api/chat/system` | 带系统提示词对话 |
-| POST | `/api/chat/stream` | 流式对话 SSE⑯ |
-| POST | `/api/chat/stream/system` | 流式对话 SSE（带系统提示词） |
 | POST | `/api/chat/knowledge` | 文档知识库问答（非流式）；入参可选 `history`，响应含 `sources`、`verification` |
 | POST | `/api/chat/knowledge/stream` | 文档知识库问答（流式 SSE⑯）；首行 `{"sources":[...]}`，随后 `{"reply":"x"}`，末行 `{"done":true}` |
 | POST | `/api/chat/knowledge/search` | 纯检索（不经 LLM②） |
@@ -359,7 +355,8 @@ qdrant:
 ollama:
   host: localhost
   port: 11434
-  model: nomic-embed-text
+  model: bge-m3
+  embed-dim: 1024
 
 meilisearch:
   host: localhost
@@ -377,11 +374,15 @@ server:
 
 rag:
   score-threshold: 0.01
+  chunk:
+    max-chars: 2200
+    overlap-chars: 300
   rewrite:
     enabled: true
   rerank:
     enabled: true
     top-n: 10
+    candidate-chars: 1500
   verify:
     enabled: true
 
@@ -408,8 +409,9 @@ store:
 | Qdrant⑤ | v1.21.0 | Docker（`qdrant/qdrant`，端口 16333→6333 / 16334→6334，数据卷 `qdrant_data`） |
 | Meilisearch⑧ | 1.43.0 | Homebrew (`brew services start meilisearch`) |
 | Redis㉑ | 8.4.2 | Docker 容器 `aidev-redis`（`Dockerfile.redis`：`docker build -t aidev-redis -f Dockerfile.redis .`） |
-| Ollama⑫ | 0.23.2 | `brew services start ollama`（仅 nomic-embed-text） |
-| nomic-embed-text⑬ | 137M | `ollama pull nomic-embed-text` |
+| Ollama⑫ | 0.40.25 | `brew services start ollama`（embedding + 图片描述） |
+| bge-m3⑬ | 1.2GB | `ollama pull bge-m3`（1024 维） |
+| qwen3-vl | 6.2GB | `ollama pull qwen3-vl:8b`（图片描述，ingest.py `--vision-model`） |
 | Java | 21 | Maven 管理（`maven.compiler.release=21`） |
 | Python | 3.14 | `.venv`（`pip install -r ingestion-pipeline/requirements.txt`） |
 | Node.js | 22 | Homebrew（前端构建） |
@@ -422,13 +424,13 @@ store:
 |------|------|------|
 | 向量数据库 | Qdrant⑤ | 轻量、Docker 一键部署 |
 | 全文搜索引擎 | Meilisearch⑧ | 比 ES 轻量，BM25⑨ 算法 |
-| Embedding③ | Ollama⑫ 本地 nomic-embed-text⑬ | 无 API 费用，768 维 |
+| Embedding③ | Ollama⑫ 本地 bge-m3⑬ | 无 API 费用，1024 维 |
 | LLM② | DeepSeek V4 Flash（云端 API） | 唯一 LLM，性价比高，1M context window⑮ |
 | 检索策略 | 向量④ + BM25⑨ 双路 + RRF⑩ 合并(k=60) + LLM 精排 | 语义+关键词互补，精排提升 Top 相关性 |
 | 多轮指代消解 | LLM 改写检索问题（请求体可选 `history`） | 追问"它如何…"能检索到正确文档，无状态免会话存储 |
 | 引用溯源 | 响应返回 `sources` + 提示词 `[编号]` 引用 | 回答可审计、可定位来源 |
 | 忠实度校验 | 回答结束后追加 LLM-as-judge（HIGH/MEDIUM/LOW） | 流式先返回回答再校验；失败明确 UNVERIFIED |
-| RAG 评测 | `scripts/rag_eval`：eval_set + 评测脚本 | 量化 Hit@k/MRR/关键词覆盖/忠实度，用于改造前后对比 |
+| RAG 评测 | `scripts/rag_eval`：eval_set + 评测脚本 | 量化 Hit@k/MRR/关键词覆盖/忠实度，用于改造前后对比；样本小 + LLM 非确定性导致波动大，需扩样或多轮取均值再判定优劣 |
 | **Agent㉒ 模式** | **ReAct㉓ 循环 + HITL㉕ 双重确认** | **自动规划 + 人工兜底** |
 | **路由架构** | **三层路由：DomainRouter → ToolRetriever → CapabilityGuard** | **逐层过滤工具空间** |
 | **LLM 调用框架** | **LangChain4j 1.17.x OpenAiChatModel** | **原生 tool calling、streaming** |
@@ -446,6 +448,6 @@ store:
 | DeepSeek API 限流 (429) | 等待 2s 后重试，最多 2 次 |
 | Query 改写失败/为空 | 降级使用原问题 |
 | Rerank 解析失败/异常 | 降级保留原 RRF⑩ 顺序 |
-| 忠实度校验失败/关闭 | 不返回 `verification`，不阻断主流程 |
+| 忠实度校验失败/关闭 | 返回 `verification.status = UNVERIFIED` 并说明原因，不阻断主流程 |
 | Qdrant⑤ 旧分片删除失败 | 记录 warn 后继续写入（非致命） |
-| 单段落超出 embedding 上下文 | Java 摄入按 1500 字符硬切（步长 1200，overlap 300） |
+| 单段落超出分块上限 | Java 摄入按 `rag.chunk.max-chars`（默认 2200）硬切，步长 = max − overlap（默认 300）；章节/页边界不跨段合并 |

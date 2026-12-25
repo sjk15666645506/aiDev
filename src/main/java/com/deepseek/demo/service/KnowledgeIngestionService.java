@@ -7,6 +7,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -18,13 +19,10 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.regex.*;
 
 @Service
 public class KnowledgeIngestionService {
     private static final Logger log = LoggerFactory.getLogger(KnowledgeIngestionService.class);
-    private static final Pattern LOCATION = Pattern.compile("\0LOC:(.*?)\0");
-    private static final Pattern LOCATION_LABEL = Pattern.compile("第 (\\d+) (页|章)");
     private static final Set<String> TERMINAL = Set.of("SUCCEEDED", "FAILED");
     private final KnowledgeStore store;
     private final QdrantClient vectors;
@@ -32,18 +30,26 @@ public class KnowledgeIngestionService {
     private final EmbeddingClient embeddings;
     private final FileParser parser;
     private final ObjectMapper json;
+    /** 单块最大字符数（rag.chunk.max-chars，默认 1500） */
+    private final int chunkMaxChars;
+    /** 块间重叠字符数（rag.chunk.overlap-chars，默认 300） */
+    private final int chunkOverlapChars;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), r -> new Thread(r, "knowledge-ingest"));
     private final ScheduledExecutorService cleanup = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "knowledge-cleanup"));
 
     public KnowledgeIngestionService(KnowledgeStore store, QdrantClient vectors, MeiliSearchService meili,
-                                     EmbeddingClient embeddings, FileParser parser, ObjectMapper json) {
+                                     EmbeddingClient embeddings, FileParser parser, ObjectMapper json,
+                                     @Value("${rag.chunk.max-chars:1500}") int chunkMaxChars,
+                                     @Value("${rag.chunk.overlap-chars:300}") int chunkOverlapChars) {
         this.store = store;
         this.vectors = vectors;
         this.meili = meili;
         this.embeddings = embeddings;
         this.parser = parser;
         this.json = json;
+        this.chunkMaxChars = chunkMaxChars;
+        this.chunkOverlapChars = chunkOverlapChars;
     }
 
     @PostConstruct
@@ -125,13 +131,28 @@ public class KnowledgeIngestionService {
                 }
             }
         }
-        String id = target == null ? UUID.randomUUID().toString() : (String) target.get("docId");
+        // 同名同路径视为同一文档的版本更新（保留 docId）；不同名文件替换按“删旧 + 新 UUID 发布”处理，保证 docId 始终与文件对应
+        boolean sameFile = target != null
+                && Objects.equals(name, target.get("fileName"))
+                && Objects.equals(input.get("filePath"), target.get("filePath"));
+        String id;
+        String replaceOldDocId = null;
+        if (target == null) {
+            id = UUID.randomUUID().toString();
+        } else if (sameFile) {
+            id = (String) target.get("docId");
+        } else {
+            id = UUID.randomUUID().toString();
+            replaceOldDocId = (String) target.get("docId");
+        }
         for (Map<String, Object> task : store.tasks()) {
-            if (id.equals(task.get("docId")) && !TERMINAL.contains(task.get("status"))) {
+            if (!TERMINAL.contains(task.get("status"))
+                    && (id.equals(task.get("docId"))
+                        || (replaceOldDocId != null && replaceOldDocId.equals(task.get("docId"))))) {
                 throw new IllegalArgumentException("该文档正在处理，请等待任务结束");
             }
         }
-        if (target != null && Objects.equals(hash, target.get("fileHash"))) {
+        if (target != null && sameFile && Objects.equals(hash, target.get("fileHash"))) {
             log.info("文档内容未变，复用入库结果: docId={}", id);
             Map<String, Object> reused = new HashMap<>(target);
             reused.put("status", "SUCCEEDED");
@@ -143,6 +164,9 @@ public class KnowledgeIngestionService {
         Map<String, Object> task = new HashMap<>();
         task.put("taskId", taskId);
         task.put("docId", id);
+        if (replaceOldDocId != null) {
+            task.put("replaceOldDocId", replaceOldDocId);
+        }
         task.put("batchId", UUID.randomUUID().toString());
         task.put("fileName", name);
         task.put("fileHash", hash);
@@ -190,7 +214,11 @@ public class KnowledgeIngestionService {
             List<Map<String, Object>> chunks = this.chunkSections(sections);
             if (chunks.isEmpty()) throw new IllegalArgumentException("文件内容为空或没有可提取文字");
             String docId = (String) task.get("docId");
-            List<String> oldIds = vectors.scrollIdsByFileId(docId);
+            String replaceOldDocId = (String) task.get("replaceOldDocId");
+            List<String> oldIds = new ArrayList<>(vectors.scrollIdsByFileId(docId));
+            if (replaceOldDocId != null) {
+                oldIds.addAll(vectors.scrollIdsByFileId(replaceOldDocId));
+            }
             List<String> newIds = new ArrayList<>();
             for (int i = 0; i < chunks.size(); i++) {
                 newIds.add(UUID.nameUUIDFromBytes((task.get("batchId") + ":" + i).getBytes(StandardCharsets.UTF_8)).toString());
@@ -234,6 +262,15 @@ public class KnowledgeIngestionService {
                 task.put("cleanupIds", oldIds);
                 store.publish(doc, task);
                 published = true;
+                if (replaceOldDocId != null) {
+                    // 不同名替换发布成功后再隐藏并清理旧文档，失败时旧文档保持不变
+                    Map<String, Object> oldDoc = store.document(replaceOldDocId);
+                    if (oldDoc != null) {
+                        oldDoc.put("deleted", true);
+                        oldDoc.put("updatedAt", System.currentTimeMillis());
+                        store.publish(oldDoc, task);
+                    }
+                }
             }
             this.clean(task);
             log.info("文档发布成功: taskId={}, docId={}, chunks={}", taskId, docId, chunks.size());
@@ -353,61 +390,39 @@ public class KnowledgeIngestionService {
     }
 
     List<Map<String, Object>> chunkSections(List<FileParser.TextSection> sections) {
-        StringBuilder content = new StringBuilder();
+        List<Map<String, Object>> chunks = new ArrayList<>();
         for (FileParser.TextSection section : sections) {
             if (section.text() == null || section.text().isBlank()) continue;
             if (section.text().indexOf('\0') >= 0) throw new IllegalArgumentException("正文不能包含 NUL 字符");
-            if (!content.isEmpty()) content.append("\n\n");
-            if (section.location() != null) content.append('\0').append("LOC:").append(section.location()).append('\0').append('\n');
-            content.append(section.text());
-        }
-        List<Map<String, Object>> chunks = new ArrayList<>();
-        String previous = "";
-        for (String raw : this.chunkText(content.toString())) {
-            Matcher marker = LOCATION.matcher(raw);
-            String first = null;
-            String last = null;
-            while (marker.find()) {
-                if (first == null) first = marker.group(1);
-                last = marker.group(1);
+            // 章节/页边界不跨段合并：每个 section 独立分块，location 只归属本段
+            String location = section.location() == null ? "" : section.location();
+            for (String raw : chunkText(section.text())) {
+                String text = raw.replaceAll("\\n{3,}", "\n\n").strip();
+                if (!text.isEmpty()) chunks.add(Map.of("text", text, "location", location));
             }
-            if (first == null) { first = previous; last = previous; }
-            else previous = last;
-            String text = marker.replaceAll("").replaceAll("\\n{3,}", "\n\n").strip();
-            if (!text.isEmpty()) chunks.add(Map.of("text", text, "location", this.formatLocation(first, last)));
         }
         return chunks;
-    }
-
-    private String formatLocation(String start, String end) {
-        if (start.equals(end)) return start;
-        Matcher a = LOCATION_LABEL.matcher(start);
-        Matcher b = LOCATION_LABEL.matcher(end);
-        if (a.matches() && b.matches() && a.group(2).equals(b.group(2)) && Integer.parseInt(b.group(1)) > Integer.parseInt(a.group(1))) {
-            return "第 " + a.group(1) + "–" + b.group(1) + " " + a.group(2);
-        }
-        return start;
     }
 
     private List<String> chunkText(String content) {
         List<String> chunks = new ArrayList<>();
         StringBuilder current = new StringBuilder();
+        int step = Math.max(1, chunkMaxChars - chunkOverlapChars);
         for (String paragraph : content.replaceAll("\\r\\n?", "\n").split("\\n\\s*\\n")) {
             String text = paragraph.strip();
             if (text.isEmpty()) continue;
-            if (text.length() > 1500) {
+            if (text.length() > chunkMaxChars) {
                 if (!current.isEmpty()) { chunks.add(current.toString().strip()); current.setLength(0); }
-                for (int from = 0; from < text.length(); from += 1200) {
-                    int to = Math.min(text.length(), from + 1500);
+                for (int from = 0; from < text.length(); from += step) {
+                    int to = Math.min(text.length(), from + chunkMaxChars);
                     chunks.add(text.substring(from, to));
                     if (to == text.length()) break;
                 }
             } else {
-                if (current.length() + text.length() + 2 > 1500 && !current.isEmpty()) {
+                if (current.length() + text.length() + 2 > chunkMaxChars && !current.isEmpty()) {
                     chunks.add(current.toString().strip());
-                    int overlapSize = Math.min(300, Math.max(0, 1500 - text.length() - 4));
+                    int overlapSize = Math.min(chunkOverlapChars, Math.max(0, chunkMaxChars - text.length() - 4));
                     String overlap = current.substring(Math.max(0, current.length() - overlapSize));
-                    if (overlap.indexOf('\0') >= 0) overlap = "";
                     current.setLength(0);
                     current.append(overlap).append("\n\n");
                 }

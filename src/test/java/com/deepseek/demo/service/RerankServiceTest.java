@@ -40,10 +40,10 @@ class RerankServiceTest {
     @Test
     void shouldPassThroughWhenDisabledOrSingleCandidate() {
         List<Map<String, Object>> cs = candidates();
-        RerankService disabled = new RerankService(llmService, objectMapper, false, 10);
+        RerankService disabled = new RerankService(llmService, objectMapper, false, 10, 800);
         assertEquals(cs, disabled.rerank("问题", cs, 5));
 
-        RerankService enabled = new RerankService(llmService, objectMapper, true, 10);
+        RerankService enabled = new RerankService(llmService, objectMapper, true, 10, 800);
         List<Map<String, Object>> single = List.of(cs.get(0));
         assertEquals(single, enabled.rerank("问题", single, 5));
         verifyNoInteractions(llmService);
@@ -51,7 +51,7 @@ class RerankServiceTest {
 
     @Test
     void shouldReorderByLlmScoresAndApplyLimit() {
-        RerankService service = new RerankService(llmService, objectMapper, true, 10);
+        RerankService service = new RerankService(llmService, objectMapper, true, 10, 800);
         when(llmService.chatWithSystem(anyString(), contains("[1] 片段一")))
                 .thenReturn("```json\n[{\"index\":3,\"score\":9.5},{\"index\":1,\"score\":4},{\"index\":2,\"score\":7}]\n```");
 
@@ -64,7 +64,7 @@ class RerankServiceTest {
 
     @Test
     void shouldTruncateLongCandidateTextInPrompt() {
-        RerankService service = new RerankService(llmService, objectMapper, true, 10);
+        RerankService service = new RerankService(llmService, objectMapper, true, 10, 800);
         String longText = "长".repeat(1000);
         Map<String, Object> c1 = new HashMap<>();
         c1.put("id", "c1");
@@ -84,7 +84,7 @@ class RerankServiceTest {
 
     @Test
     void shouldPreferMatchedTextOverExpandedText() {
-        RerankService service = new RerankService(llmService, objectMapper, true, 10);
+        RerankService service = new RerankService(llmService, objectMapper, true, 10, 800);
         Map<String, Object> c1 = new HashMap<>();
         c1.put("id", "c1");
         c1.put("matched_text", "命中原文");
@@ -106,8 +106,25 @@ class RerankServiceTest {
     }
 
     @Test
+    void shouldAttachRerankScoreOnlyToScoredCandidates() {
+        RerankService service = new RerankService(llmService, objectMapper, true, 10, 800);
+        when(llmService.chatWithSystem(anyString(), anyString()))
+                .thenReturn("[{\"index\":3,\"score\":9.5},{\"index\":1,\"score\":0}]");
+
+        List<Map<String, Object>> result = service.rerank("问题", candidates(), 3);
+
+        assertEquals(3, result.size());
+        assertEquals("c3", result.get(0).get("id"));
+        assertEquals(9.5, ((Number) result.get(0).get("rerank_score")).doubleValue());
+        assertEquals("c1", result.get(1).get("id"));
+        assertEquals(0.0, ((Number) result.get(1).get("rerank_score")).doubleValue());
+        assertEquals("c2", result.get(2).get("id"));
+        assertFalse(result.get(2).containsKey("rerank_score"));
+    }
+
+    @Test
     void shouldKeepOriginalOrderWhenResponseUnparseableOrException() {
-        RerankService service = new RerankService(llmService, objectMapper, true, 10);
+        RerankService service = new RerankService(llmService, objectMapper, true, 10, 800);
         List<Map<String, Object>> cs = candidates();
         when(llmService.chatWithSystem(anyString(), anyString())).thenReturn("not json");
         assertEquals(cs, service.rerank("问题", cs, 5));

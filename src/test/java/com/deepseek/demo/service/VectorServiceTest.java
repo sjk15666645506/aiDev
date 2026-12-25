@@ -83,4 +83,28 @@ class VectorServiceTest {
         assertEquals("正文", result.results().get(0).get("text"));
         assertEquals("DEGRADED", result.status());
     }
+
+    @Test void unrelatedSearchIsNotBlockedWhileAnotherQueryIsEmbedding() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        when(embedding.embed("慢查询")).thenAnswer(inv -> {
+            entered.countDown();
+            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return new float[]{1};
+        });
+        when(embedding.embed("快查询")).thenReturn(new float[]{1});
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var slow = pool.submit(() -> service.searchDocsWithFullContent("慢查询", 5));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            var fast = pool.submit(() -> service.searchDocsWithFullContent("快查询", 5));
+            assertEquals("EMPTY", fast.get(1, java.util.concurrent.TimeUnit.SECONDS).status());
+            assertFalse(slow.isDone());
+            release.countDown();
+            slow.get(3, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
 }

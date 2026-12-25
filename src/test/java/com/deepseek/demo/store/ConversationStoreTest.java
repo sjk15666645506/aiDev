@@ -15,7 +15,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-class ConversationStoreTest {
+class ConversationStoreTest extends com.deepseek.demo.util.IsolatedRedisTest {
 
     @Autowired
     private ConversationStore store;
@@ -29,6 +29,24 @@ class ConversationStoreTest {
         if (keys != null && !keys.isEmpty()) {
             redisTemplate.delete(keys);
         }
+    }
+
+    @Test
+    void conversationLocksShouldBeBoundedStripes() throws Exception {
+        var field = ConversationStore.class.getDeclaredField("locks");
+        field.setAccessible(true);
+        Object[] locks = (Object[]) field.get(store);
+        assertEquals(64, locks.length);
+        assertEquals(64, java.util.Arrays.stream(locks).distinct().count());
+    }
+
+    @Test
+    void shouldUseIsolatedRedis() {
+        var connection = (org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory)
+                redisTemplate.getConnectionFactory();
+        assertNotNull(connection);
+        assertEquals("127.0.0.1", connection.getHostName());
+        assertNotEquals(6379, connection.getPort());
     }
 
     @Test

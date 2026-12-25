@@ -4,7 +4,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xslf.usermodel.*;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xwpf.extractor.XWPFWordExtractor;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.jsoup.Jsoup;
@@ -155,7 +154,7 @@ public class FileParser {
     private String extractExcel(Path path) throws IOException {
         log.debug("解析Excel: {}", path);
         try (InputStream is = Files.newInputStream(path);
-             Workbook wb = new XSSFWorkbook(is)) {
+             Workbook wb = WorkbookFactory.create(is)) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < wb.getNumberOfSheets(); i++) {
                 Sheet sheet = wb.getSheetAt(i);

@@ -22,7 +22,8 @@ docker build -t aidev-redis -f Dockerfile.redis .
 docker run -d --name aidev-redis -p 6379:6379 --restart unless-stopped aidev-redis
 docker run -d --name qdrant -p 16333:6333 -p 16334:6334 \
   -v qdrant_data:/qdrant/storage --restart unless-stopped qdrant/qdrant
-ollama pull nomic-embed-text
+ollama pull bge-m3
+ollama pull qwen3-vl:8b
 
 # 启动 Spring Boot
 mvn spring-boot:run
@@ -92,11 +93,15 @@ npm run dev
 ```yaml
 rag:
   score-threshold: 0.01      # RRF 分数最低阈值
+  chunk:
+    max-chars: 2200          # 单块最大字符数（章节/页边界不跨段合并）
+    overlap-chars: 300       # 块间重叠字符数
   rewrite:
     enabled: true            # 多轮指代消解改写
   rerank:
     enabled: true            # LLM 精排
     top-n: 10
+    candidate-chars: 1500    # 精排提示词单候选最大字符数
   verify:
     enabled: true            # 非流式忠实度校验
 ```
@@ -114,6 +119,7 @@ python3 scripts/rag_eval/rag_eval.py --base-url http://localhost:8081
 - 36 条样本，含 5 条多轮与 4 条拒答。先将 README.md 与 AIDev-architecture.md 摄入隔离知识库，再执行评测；样本不是业务质量保证
 - `--json-out /tmp/baseline.json` 保存基线，改造后使用 `--baseline /tmp/baseline.json --out /tmp/rag_eval_report.md` 输出同语料、同模型配置对比
 - `--validate-only` 仅校验评测集，不调用模型。真实评测需要可用的模型密钥，未执行时不能宣称效果改善
+- **评测噪声提示**：36 条小样本 + LLM（改写/精排/校验）非确定性，同一索引多次运行 hit@k / MRR 可相差 0.1~0.2（实测同一 240 分片索引 hit@k 在 0.41~0.63 间波动）；单轮对比不足以判定配置优劣，需扩充评测集（100+ 条）或同配置多轮取均值
 
 ## 文档生命周期
 

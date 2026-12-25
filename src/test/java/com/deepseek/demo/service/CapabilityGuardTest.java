@@ -54,6 +54,18 @@ class CapabilityGuardTest {
     }
 
     @Test
+    void shouldMatchRealDelegationCapability() throws NoSuchMethodException {
+        java.lang.reflect.Method method = com.deepseek.demo.service.tools.MultiAgentTools.class
+                .getMethod("delegateTask", String.class, String.class);
+        com.deepseek.demo.annotation.Tool annotation = method.getAnnotation(com.deepseek.demo.annotation.Tool.class);
+        ToolMeta delegate = new ToolMeta(annotation.name(), annotation.description(), List.of(), List.of(),
+                annotation.action(), annotation.domain(), List.of(annotation.capabilities()), null, method);
+
+        assertTrue(guard.validate("请把复杂子任务委派给专家处理", delegate).isPassed());
+        assertFalse(guard.validate("查询库存", delegate).isPassed());
+    }
+
+    @Test
     void shouldPassWhenNoCapabilitiesDeclared() throws NoSuchMethodException {
         ToolMeta noCapTool = new ToolMeta(
                 "simple_tool", "简单工具",

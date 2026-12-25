@@ -14,7 +14,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-class ConfirmationStoreTest {
+class ConfirmationStoreTest extends com.deepseek.demo.util.IsolatedRedisTest {
 
     @Autowired
     private ConfirmationStore store;
@@ -90,6 +90,60 @@ class ConfirmationStoreTest {
 
         store.consume(confirmationId);
         assertTrue(store.isConsumed(confirmationId));
+    }
+
+    @Test
+    void shouldReturnOnlyOneUnconsumedSnapshotAndPreserveTtl() {
+        String id = store.createPlanConfirmation("conv", List.of(Map.of("tool", "query_task")));
+        Long before = redisTemplate.getExpire("confirmation:" + id, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertFalse(store.consume(id).isConsumed());
+        assertTrue(store.consume(id).isConsumed());
+        Long after = redisTemplate.getExpire("confirmation:" + id, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertNotNull(before);
+        assertNotNull(after);
+        assertTrue(after > 0 && after <= before);
+        redisTemplate.delete("confirmation:" + id);
+        assertNull(store.consume(id));
+    }
+
+    @Test
+    void shouldConsumeLocalFallbackOnlyOnceConcurrently() throws Exception {
+        ConfirmationStore local = offlineStore();
+        String id = local.createPlanConfirmation("conv", List.of(Map.of("tool", "query_task")));
+        ConfirmationState snapshot = local.get(id);
+        snapshot.setConsumed(true);
+        assertFalse(local.get(id).isConsumed());
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+        try {
+            var first = executor.submit(() -> {
+                start.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                return local.consume(id);
+            });
+            var second = executor.submit(() -> {
+                start.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                return local.consume(id);
+            });
+            List<ConfirmationState> states = List.of(first.get(3, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1, states.stream().filter(s -> !s.isConsumed()).count());
+            assertTrue(local.get(id).isConsumed());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private ConfirmationStore offlineStore() {
+        StringRedisTemplate offline = org.mockito.Mockito.mock(StringRedisTemplate.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        var operations = offline.opsForValue();
+        var unavailable = new org.springframework.data.redis.RedisConnectionFailureException("offline");
+        org.mockito.Mockito.when(operations.get(org.mockito.ArgumentMatchers.anyString())).thenThrow(unavailable);
+        org.mockito.Mockito.doThrow(unavailable).when(operations).set(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any(java.util.concurrent.TimeUnit.class));
+        org.mockito.Mockito.when(offline.execute(org.mockito.ArgumentMatchers.<org.springframework.data.redis.core.script.RedisScript<String>>any(),
+                org.mockito.ArgumentMatchers.anyList())).thenThrow(unavailable);
+        return new ConfirmationStore(offline, objectMapper, 20, 5);
     }
 
     @Test
